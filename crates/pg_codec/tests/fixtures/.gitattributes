@@ -1,0 +1,8 @@
+# 기준 자료는 한 바이트도 바뀌면 안 된다(줄 끝 변환 금지). tools/gen_codec_fixtures.py가 만든다.
+*.bin binary
+*.raw binary
+*.txt text eol=lf
+# img/ 아래 PNG·JPEG 디코더 시험 자료(tools/gen_image_fixtures.py가 만든다).
+*.png binary
+*.jpg binary
+*.gray binary

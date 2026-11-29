@@ -1,0 +1,24 @@
+[package]
+name = "pg_session"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+pg_base = { path = "../pg_base" }
+pg_img = { path = "../pg_img" }
+pg_tiff = { path = "../pg_tiff" }
+pg_input = { path = "../pg_input" }
+pg_pad = { path = "../pg_pad" }
+pg_pipeline = { path = "../pg_pipeline" }
+pg_measure = { path = "../pg_measure" }
+pg_compare = { path = "../pg_compare" }
+pg_enc = { path = "../pg_enc" }
+pg_synth = { path = "../pg_synth" }
+
+[dev-dependencies]
+# 보고서 자료가 pg_report 검사를 지나는지 시험에서만 본다(본 코드는 pg_report에 기대지 않는다).
+pg_report = { path = "../pg_report" }
+
+[lints]
+workspace = true

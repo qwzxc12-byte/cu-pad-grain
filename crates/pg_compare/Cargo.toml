@@ -1,0 +1,12 @@
+[package]
+name = "pg_compare"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+pg_base = { path = "../pg_base" }
+pg_stats = { path = "../pg_stats" }
+
+[lints]
+workspace = true

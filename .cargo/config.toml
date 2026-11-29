@@ -1,0 +1,7 @@
+# 외부 crate를 쓰지 않으므로 cargo가 네트워크에 나갈 일이 없다. 실수로 나가지 않게 막아 둔다.
+[net]
+offline = true
+
+# 회사 PC에 Visual C++ 재배포 패키지가 없어도 exe 하나로 실행되도록 C 런타임을 정적으로 넣는다.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

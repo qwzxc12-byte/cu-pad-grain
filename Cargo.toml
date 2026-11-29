@@ -1,0 +1,55 @@
+[package]
+name = "fib-tiff-inspector"
+version = "0.2.0"
+edition = "2024"
+
+[dependencies]
+# 외부 crate는 쓰지 않는다. 아래는 모두 이 작업 공간 안의 crate다.
+pg_base = { path = "crates/pg_base" }
+pg_httpd = { path = "crates/pg_httpd" }
+pg_tiff = { path = "crates/pg_tiff" }
+
+[lints]
+workspace = true
+
+[workspace]
+resolver = "3"
+members = [
+    "crates/pg_base",
+    "crates/pg_codec",
+    "crates/pg_tiff",
+    "crates/pg_httpd",
+    "crates/pg_img",
+    "crates/pg_filter",
+    "crates/pg_edge",
+    "crates/pg_segment",
+    "crates/pg_measure",
+    "crates/pg_stats",
+    "crates/pg_synth",
+    "crates/pg_enc",
+    "crates/pg_input",
+    "crates/pg_pad",
+    "crates/pg_pipeline",
+    "crates/pg_compare",
+    "crates/pg_eval",
+    "crates/pg_xlsx",
+    "crates/pg_report",
+    "crates/pg_session",
+    "crates/pg_app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[profile.dev]
+# 영상 처리 코드는 최적화 없이는 너무 느려서 개발·테스트 빌드에도 가벼운 최적화를 켠다.
+opt-level = 1
+
+[profile.release]
+lto = true
+strip = true

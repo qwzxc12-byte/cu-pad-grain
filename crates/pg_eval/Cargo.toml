@@ -1,0 +1,19 @@
+[package]
+name = "pg_eval"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+pg_base = { path = "../pg_base" }
+pg_img = { path = "../pg_img" }
+pg_filter = { path = "../pg_filter" }
+pg_edge = { path = "../pg_edge" }
+pg_segment = { path = "../pg_segment" }
+pg_measure = { path = "../pg_measure" }
+pg_synth = { path = "../pg_synth" }
+pg_pad = { path = "../pg_pad" }
+pg_pipeline = { path = "../pg_pipeline" }
+
+[lints]
+workspace = true

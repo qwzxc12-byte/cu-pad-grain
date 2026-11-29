@@ -1,0 +1,43 @@
+# pg_enc JPEG 기준 파일 목록. tools/check_enc.py --write-fixtures 가 만든다(손으로 고치지 않는다).
+# 열: JPEG파일 원본파일 가로 세로 품질 표본방식(회색은 -) 바이트수 CRC32(16진)
+# 원본파일은 회색이면 화소당 1바이트, RGB면 화소당 3바이트의 행 우선 화소다.
+gray_1x1_q30.jpg gray_1x1.raw 1 1 30 - 332 bde24832
+gray_1x1_q75.jpg gray_1x1.raw 1 1 75 - 332 6fa39430
+gray_1x1_q90.jpg gray_1x1.raw 1 1 90 - 332 12a8cad1
+gray_1x1_q100.jpg gray_1x1.raw 1 1 100 - 333 7896b779
+gray_7x9_q30.jpg gray_7x9.raw 7 9 30 - 340 035568d4
+gray_7x9_q75.jpg gray_7x9.raw 7 9 75 - 348 612de358
+gray_7x9_q90.jpg gray_7x9.raw 7 9 90 - 366 5480aa48
+gray_7x9_q100.jpg gray_7x9.raw 7 9 100 - 401 90635e30
+gray_8x8_q30.jpg gray_8x8.raw 8 8 30 - 341 64f9496c
+gray_8x8_q75.jpg gray_8x8.raw 8 8 75 - 354 ef00b941
+gray_8x8_q90.jpg gray_8x8.raw 8 8 90 - 365 d3d4c8a8
+gray_8x8_q100.jpg gray_8x8.raw 8 8 100 - 401 930760aa
+gray_17x33_q30.jpg gray_17x33.raw 17 33 30 - 402 3398e491
+gray_17x33_q75.jpg gray_17x33.raw 17 33 75 - 492 2c3032f3
+gray_17x33_q90.jpg gray_17x33.raw 17 33 90 - 610 f7b4d110
+gray_17x33_q100.jpg gray_17x33.raw 17 33 100 - 884 a6f4fc6f
+gray_64x48_q30.jpg gray_64x48.raw 64 48 30 - 546 369f7f48
+gray_64x48_q75.jpg gray_64x48.raw 64 48 75 - 879 5c7b7927
+gray_64x48_q90.jpg gray_64x48.raw 64 48 90 - 1414 65e047ba
+gray_64x48_q100.jpg gray_64x48.raw 64 48 100 - 2737 d44988fb
+rgb_1x1_q75_444.jpg rgb_1x1.raw 1 1 75 444 630 bac3acc1
+rgb_1x1_q75_420.jpg rgb_1x1.raw 1 1 75 420 632 fe95d7aa
+rgb_1x1_q90_444.jpg rgb_1x1.raw 1 1 90 444 631 62794269
+rgb_1x1_q90_420.jpg rgb_1x1.raw 1 1 90 420 633 c94687c5
+rgb_7x9_q75_444.jpg rgb_7x9.raw 7 9 75 444 654 8eaf5f11
+rgb_7x9_q75_420.jpg rgb_7x9.raw 7 9 75 420 649 6e3b092b
+rgb_7x9_q90_444.jpg rgb_7x9.raw 7 9 90 444 676 28d74f0c
+rgb_7x9_q90_420.jpg rgb_7x9.raw 7 9 90 420 667 01b37969
+rgb_16x16_q75_444.jpg rgb_16x16.raw 16 16 75 444 737 3375e6ec
+rgb_16x16_q75_420.jpg rgb_16x16.raw 16 16 75 420 689 ec4a4a32
+rgb_16x16_q90_444.jpg rgb_16x16.raw 16 16 90 444 819 ee4efa80
+rgb_16x16_q90_420.jpg rgb_16x16.raw 16 16 90 420 736 7f1a6ea2
+rgb_17x33_q75_444.jpg rgb_17x33.raw 17 33 75 444 938 b56544dc
+rgb_17x33_q75_420.jpg rgb_17x33.raw 17 33 75 420 830 732d8a49
+rgb_17x33_q90_444.jpg rgb_17x33.raw 17 33 90 444 1147 dbaa0d99
+rgb_17x33_q90_420.jpg rgb_17x33.raw 17 33 90 420 962 201a924d
+rgb_40x24_q75_444.jpg rgb_40x24.raw 40 24 75 444 950 f1124e9f
+rgb_40x24_q75_420.jpg rgb_40x24.raw 40 24 75 420 844 2073242a
+rgb_40x24_q90_444.jpg rgb_40x24.raw 40 24 90 444 1198 4f5ef768
+rgb_40x24_q90_420.jpg rgb_40x24.raw 40 24 90 420 1016 bc57ed7d

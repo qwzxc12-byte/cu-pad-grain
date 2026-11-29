@@ -1,0 +1,11 @@
+[package]
+name = "pg_tiff"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+pg_codec = { path = "../pg_codec" }
+
+[lints]
+workspace = true

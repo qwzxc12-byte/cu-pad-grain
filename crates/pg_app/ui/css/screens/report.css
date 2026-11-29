@@ -1,0 +1,8 @@
+/* 4 보고서 */
+.screen-report { max-width: 820px; }
+.screen-report .ui-section { display: flex; flex-direction: column; gap: var(--space-4); }
+.screen-report .ui-field .ui-field-label { font-weight: 600; }
+.screen-report .rep-actions { display: flex; gap: var(--space-3); flex-wrap: wrap; }
+.screen-report .rep-kinds { margin: 0; padding-left: 18px; color: var(--ink-soft); font-size: var(--fs-small); }
+.screen-report .rep-status { margin: 0; font-weight: 600; color: var(--ok-ink); }
+.screen-report .rep-status:empty { display: none; }

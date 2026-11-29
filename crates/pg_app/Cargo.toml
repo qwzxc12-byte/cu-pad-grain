@@ -1,0 +1,28 @@
+[package]
+name = "pg_app"
+version = "0.4.10"
+edition.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[[bin]]
+name = "cu-pad-grain"
+path = "src/main.rs"
+
+[dependencies]
+pg_base = { path = "../pg_base" }
+pg_httpd = { path = "../pg_httpd" }
+pg_session = { path = "../pg_session" }
+pg_input = { path = "../pg_input" }
+pg_pad = { path = "../pg_pad" }
+pg_report = { path = "../pg_report" }
+
+[dev-dependencies]
+# 시험과 examples/make_test_set.rs(합성 TIFF 묶음 만들기)만 쓴다.
+pg_tiff = { path = "../pg_tiff" }
+pg_codec = { path = "../pg_codec" }
+# examples/make_test_set.rs가 모양별(십자·직사각형·사다리꼴·T자) 합성 이미지를 만들 때만 쓴다.
+pg_synth = { path = "../pg_synth" }
+
+[lints]
+workspace = true

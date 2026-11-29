@@ -1,0 +1,19 @@
+[package]
+name = "pg_input"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+pg_base = { path = "../pg_base" }
+pg_img = { path = "../pg_img" }
+pg_tiff = { path = "../pg_tiff" }
+# PNG·JPEG 디코드(작업 공간 안의 crate, 표준 라이브러리만 씀).
+pg_codec = { path = "../pg_codec" }
+
+[dev-dependencies]
+# 시험에서 합성 PNG·JPEG를 만들 때만 쓴다.
+pg_enc = { path = "../pg_enc" }
+
+[lints]
+workspace = true

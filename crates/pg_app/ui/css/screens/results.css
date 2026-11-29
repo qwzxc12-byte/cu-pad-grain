@@ -1,0 +1,54 @@
+/* 3 결과 */
+.screen-results .res-body { display: flex; flex-direction: column; gap: var(--space-4); }
+.screen-results .res-wait { display: flex; flex-direction: column; gap: var(--space-2); max-width: 560px; }
+.screen-results .res-wait-title { font-size: var(--fs-big); font-weight: 600; margin: 0; }
+.screen-results .ui-section { display: flex; flex-direction: column; gap: var(--space-3); }
+.screen-results .ui-section-head { margin-bottom: 0; }
+
+.screen-results .res-table td, .screen-results .res-table th { vertical-align: middle; }
+.screen-results .res-table tbody tr.is-first:not(:first-child) > * { border-top: 1px solid var(--line-strong); }
+.screen-results .res-table .res-cond { font-weight: 600; white-space: nowrap; }
+.screen-results .res-table .res-cond .res-img-note { white-space: normal; font-weight: 400; }
+.screen-results .res-table .res-val { display: block; }
+.screen-results .res-sub { display: block; font: 0.72rem/1.4 var(--sans); color: var(--ink-soft); white-space: nowrap; }
+.screen-results .res-sub.is-warn { color: var(--warn-ink); white-space: normal; max-width: 13em; margin-left: auto; }
+.screen-results .res-diff-row > td { background: var(--paper-2); padding: 10px 14px 12px; }
+.screen-results .res-diff-title { margin: 0 0 4px; font-weight: 600; font-size: var(--fs-small); }
+.screen-results .res-diff-table { border-collapse: collapse; font-size: var(--fs-small); }
+.screen-results .res-diff-table th, .screen-results .res-diff-table td { padding: 2px 18px 2px 0; border: 0; background: none; text-align: left; font-weight: 400; white-space: nowrap; }
+.screen-results .res-diff-table thead th { color: var(--ink-soft); font-size: 0.75rem; }
+.screen-results .res-diff-table .is-num { text-align: right; font-variant-numeric: tabular-nums; }
+.screen-results .res-diff-table .res-diff-val { font-weight: 600; }
+.screen-results .res-diff-notes { margin: 6px 0 0; padding-left: 16px; font-size: 0.75rem; color: var(--warn-ink); white-space: normal; }
+.screen-results .res-line.is-warn { color: var(--warn-ink); }
+.screen-results .res-table td:not(.is-num):not(.res-out) { white-space: nowrap; }
+.screen-results .res-line { font-size: 0.75rem; word-break: keep-all; }
+.screen-results .res-table .res-main { font-weight: 700; color: var(--ink); }
+
+.screen-results .res-images { display: grid; grid-template-columns: minmax(0, 1fr) minmax(340px, 42%); gap: var(--space-4); align-items: start; }
+.screen-results .res-images-table { min-width: 0; max-height: 72vh; overflow: auto; border-radius: 12px; }
+.screen-results .res-table--images tbody tr.is-click { cursor: pointer; }
+.screen-results .res-table--images tbody tr.is-click:hover { background: var(--tint); }
+.screen-results .res-table--images tbody tr.is-selected { background: var(--tint-2); }
+.screen-results .res-table--images tbody tr.is-dim { color: var(--ink-faint); }
+.screen-results .res-img { display: table-cell; font-weight: 400; min-width: 11em; }
+/* 이름 칸이 한두 글자씩 끊기지 않게: 단어 단위로 줄을 바꾸고, 긴 파일 이름만 어디서든 끊는다. */
+.screen-results .res-img-name { display: block; font-weight: 600; overflow-wrap: break-word; word-break: break-word; }
+.screen-results .res-img-cond, .screen-results .res-img-note { overflow-wrap: break-word; word-break: keep-all; }
+.screen-results .res-img-cond { display: block; font-size: 0.75rem; color: var(--ink-soft); }
+.screen-results .res-img-note { display: block; font-size: 0.72rem; color: var(--warn-ink); }
+.screen-results .res-img-note.is-out { color: var(--ink-faint); }
+.screen-results .res-out { font-size: var(--fs-small); }
+.screen-results .res-view { position: sticky; top: 8px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.screen-results .res-view-title { margin: 0; }
+.screen-results .res-voids { display: flex; flex-direction: column; gap: 4px; }
+.screen-results .res-voids-title { margin: 0; font-weight: 600; font-size: var(--fs-small); }
+.screen-results .res-voids-wrap { max-height: 30vh; overflow: auto; }
+.screen-results .res-voids .res-void-grade { color: var(--warn-ink); font-size: var(--fs-small); }
+
+/* 표와 그림을 나란히 두기에 좁으면 그림을 표 아래로 내린다(이름 칸이 눌리지 않게). */
+@media (max-width: 1440px) {
+  .screen-results .res-images { grid-template-columns: 1fr; }
+  .screen-results .res-view { position: static; }
+  .screen-results .res-images-table { max-height: none; }
+}

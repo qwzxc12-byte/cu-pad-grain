@@ -1,0 +1,452 @@
+// 3 결과: 조건별 표와 이미지별 표. 이미지 줄을 누르면 grain 경계를 겹친 그림을 보인다.
+// 서버 단계 results. 꼴은 crates/pg_app/API.md 5절(GET /api/results).
+//
+// 분석이 끝나기 전에는 진행만 보이고, 끝나면(results_ready) 결과를 다시 읽는다.
+
+import { h, clear } from "../lib/dom.js";
+import { errorText } from "../lib/api.js";
+import { loadImage } from "./shared/images.js";
+
+export const title = "3 결과";
+export const help = [
+    {
+        title: "3 결과",
+        items: [
+            "평균 절편 길이: 시험선이 grain 경계와 만나는 사이의 평균 길이입니다(이미지마다 낸 값의 평균).",
+            "평균의 신뢰구간: 그 조건의 평균 절편 길이가 들어 있을 범위입니다. 이미지가 1장이면 없습니다.",
+            "조건 차이: 조건 줄 아래에 기준 조건 대비 차이(비교 조건 − 기준)와 차이의 95% 구간을 보입니다. 차이가 있는지는 두 평균의 구간이 겹치는지가 아니라 이 차이의 구간이 0을 포함하는지로 봅니다. 기준은 첫 조건(이름순)입니다.",
+            "ASTM 번호: ASTM E112 grain size 번호 G입니다. 클수록 grain이 작습니다.",
+            "평균 ECD: grain 넓이와 같은 넓이의 원 지름 평균입니다.",
+            "한 조건에 CASE 1과 CASE 2가 섞여 있으면 줄을 나눠 따로 셉니다.",
+            "접합선 칸은 자동 / 미확인 후보 / 자동 후보 확인 / 직접 위치 수정 장수이고, 미확인 이미지가 있으면 이름을 함께 보입니다.",
+            "BIF·GPD·void 수·IVL은 joint void + 결정 size 분석에서만 나옵니다. 접합선이 없는 이미지는 결정 size(전체)만 나옵니다.",
+            "계면 void: 접합선에 닿은 확정 void 수입니다(IVL에 듭니다). 주변 pore: 접합선 둘레에서 찾았지만 접합선에서 떨어진 확정 void 수입니다(IVL에 들지 않습니다).",
+            "IVL: 접합선 길이 가운데 계면 void가 놓인 비율입니다. '잠정'은 void를 다 보지 못한 구간이 있다는 뜻입니다.",
+            "이미지 줄을 누르면 오른쪽에 grain 경계(노란 선)를 겹친 그림이 나옵니다. joint 분석은 그 아래에 void 목록(위치·폭·두께)이 나옵니다."
+        ]
+    }
+];
+
+let S = null;
+
+export async function mount(container, ctx) {
+    S = { ctx, root: container, res: null, loading: false, lastReady: null, selected: null, viewer: null, viewToken: 0 };
+    build();
+    ctx.subscribe((v) => onView(v || {}));
+    await onView(ctx.store.get() || {});
+}
+
+export function unmount() {
+    if (!S) return;
+    // 그림 주소를 놓기 전에 화면에서 먼저 뗀다(뗀 뒤 놓아야 브라우저가 놓은 주소를 다시 읽으려 하지 않는다).
+    S.root.remove();
+    if (S.viewer) S.viewer.destroy();
+    S = null;
+}
+
+function build() {
+    const { ui } = S.ctx;
+    S.reportBtn = ui.button("보고서 만들기", () => S.ctx.go("report"), { kind: "primary", size: "big", icon: "arrowRight" });
+    S.head = ui.screenHeader({ title: "3 결과", lead: "조건별 grain size입니다. 이미지 줄을 누르면 grain 경계를 볼 수 있습니다.", actions: [S.reportBtn] });
+    S.body = h("div", { class: "res-body" });
+    S.root.append(S.head, S.body);
+}
+
+async function onView(v) {
+    if (!S) return;
+    const ready = v.results_ready === true;
+    if (v.stage !== "results") return;
+    if (!ready) {
+        S.res = null;
+        S.lastReady = false;
+        paintWaiting(v);
+        return;
+    }
+    if (S.lastReady === true && S.res) return;
+    S.lastReady = true;
+    await load();
+}
+
+async function load() {
+    if (!S || S.loading) return;
+    S.loading = true;
+    try {
+        const r = await S.ctx.api.get("/api/results");
+        if (!S) return;
+        if (r && r.ready) {
+            S.res = r;
+            paint();
+        } else {
+            S.lastReady = false;
+            paintWaiting(S.ctx.store.get() || {}, r);
+        }
+    } catch (err) {
+        if (S) {
+            S.lastReady = null;
+            clear(S.body);
+            S.body.appendChild(S.ctx.ui.notice({ tone: "error", title: "결과를 읽지 못했습니다", body: errorText(err), actions: [S.ctx.ui.button("다시 읽기", () => load())] }));
+        }
+    } finally {
+        if (S) S.loading = false;
+    }
+}
+
+function paintWaiting(v, r) {
+    const { ui } = S.ctx;
+    S.reportBtn.disabled = true;
+    const p = v.progress || {};
+    const total = p.total || (r && r.total) || 0;
+    const done = p.total ? p.done : (r && r.done) || 0;
+    let box = S.body.querySelector(".res-wait");
+    if (!box) {
+        clear(S.body);
+        S.waitBar = ui.progressBar({ label: "분석 진행", max: Math.max(1, total) });
+        box = h("div", { class: "res-wait" }, h("p", { class: "res-wait-title", text: "분석하고 있습니다" }), S.waitBar.el,
+            h("p", { class: "ui-muted", text: "끝나면 결과가 저절로 나옵니다. 이미지 수에 따라 몇 분 걸릴 수 있습니다." }));
+        S.body.appendChild(ui.section({}, box));
+    }
+    if (total > 0) {
+        S.waitBar.setMax(total);
+        S.waitBar.set(done, total + "장 중 " + done + "장 끝");
+    } else {
+        S.waitBar.indeterminate(p.message || "준비 중");
+    }
+    // 진행이 멈췄는데 결과가 아직 없으면(드문 경우) 한 번 더 읽어 본다.
+    if (!p.running && v.results_ready !== true) setTimeout(() => { if (S && !S.res) S.ctx.store.refresh().catch(() => {}); }, 1500);
+}
+
+// ── 결과 ──
+function paint() {
+    const { ui } = S.ctx;
+    const r = S.res;
+    S.reportBtn.disabled = false;
+    clear(S.body);
+    const conds = Array.isArray(r.conditions) ? r.conditions : [];
+    const imgs = Array.isArray(r.images) ? r.images : [];
+    const anyJoint = conds.some((c) => c.analysis === "joint");
+    S.multi = new Set(conds.map((c) => c.name)).size > 1;
+    const kinds = new Set(conds.map(kindText));
+    const kindLine = kinds.size === 1 ? Array.from(kinds)[0] : "";
+
+    S.body.appendChild(ui.section({ title: "조건별 결과", lead: kindLine || null }, conditionTable(conds, anyJoint, kinds.size > 1)));
+
+    S.viewHost = h("div", { class: "res-view" });
+    S.caseMixed = new Set(conds.map((c) => c.case || "")).size > 1;
+    S.imgTable = imageTable(imgs, anyJoint);
+    S.body.appendChild(ui.section({ title: "이미지별 결과" },
+        h("div", { class: "res-images" }, h("div", { class: "res-images-table" }, S.imgTable), S.viewHost)));
+    const first = imgs.find((im) => im.state && im.state.state === "done") || null;
+    if (first) select(first.ref);
+    else S.viewHost.appendChild(h("p", { class: "ui-muted", text: "볼 수 있는 그림이 없습니다." }));
+}
+
+function val(x) {
+    return x && typeof x.text === "string" && x.text ? x.text : "—";
+}
+
+// 시편 · 분석 글자. CASE를 정하지 못한 줄은 분석이 없다.
+function kindText(c) {
+    return c.analysis_label ? c.case_label + " · " + c.analysis_label : c.case_label;
+}
+
+// 장수 글자: 계산에 쓰는 장수, 그 가운데 값이 없는 장수, 뺀 장수.
+function imagesText(c) {
+    const failed = (c.n_images || 0) - (c.n_measured === undefined ? c.n_images || 0 : c.n_measured);
+    const extra = [];
+    if (failed > 0) extra.push("실패 " + failed);
+    if (c.n_excluded) extra.push("뺀 " + c.n_excluded);
+    return (c.n_images || 0) + (extra.length ? " (" + extra.join(", ") + ")" : "");
+}
+
+// 조건 이름 아래 붙이는 글: CASE를 사용자가 정했는지, 장비 보정을 모르는지.
+function condNote(c) {
+    const out = [];
+    if (c.case_by_user) out.push("CASE 사용자가 정함 " + c.case_by_user + "장");
+    if (c.n_unverified) out.push("장비 보정 여부 미확인 " + c.n_unverified + "장");
+    return out.join(" · ");
+}
+
+// 접합선 출처 장수: 자동 / 확인 안 한 후보 / 확인 / 수동.
+function lineText(b) {
+    const l = b && b.line_counts;
+    return l ? [l.auto, l.candidate, l.confirmed, l.manual].join(" / ") : "—";
+}
+
+// 확인하지 않은 접합선: "미확인 1/3장: 예시_B_2.tif". 없으면 빈 글자.
+function reviewText(r, names) {
+    if (!r || !r.pending) return "";
+    const list = names && Array.isArray(r.images) ? ": " + r.images.map((x) => x.file_name || x.ref).join(", ") : "";
+    return "미확인 " + r.pending + "/" + r.total + "장" + list;
+}
+
+function minus(t) {
+    return String(t).replace(/-/g, "−");
+}
+
+// 값과 그 아래 짧은 줄들을 한 칸에.
+function cell(value, lines, cls, attrs) {
+    return h("td", Object.assign({ class: ["is-num", cls] }, attrs || {}), h("span", { class: "res-val", text: value === "" || value === null || value === undefined ? "—" : String(value) }),
+        (lines || []).filter((x) => x && x.text).map((x) => h("span", { class: ["res-sub", x.warn && "is-warn"], text: x.text })));
+}
+
+// 부위의 장수: 값이 없는 이미지가 있으면 함께 적는다.
+function partN(p) {
+    if (!p) return "";
+    return p.n + (p.n_missing ? " (값 없음 " + p.n_missing + ")" : "");
+}
+
+// 차이 한 줄: 지표, 차이, 차이의 구간, 0 포함, die 수.
+function diffRow(name, cmp, d, n, nRef) {
+    const unit = d && d.unit ? (d.unit === "nm" ? " nm" : d.unit) : "";
+    const count = (x) => (x === null || x === undefined ? "—" : x);
+    return h("tr", {}, h("th", { scope: "row", text: name }),
+        h("td", { class: "is-num res-diff-val", text: d ? minus(d.text) + unit : "낼 수 없음" }),
+        h("td", { class: "is-num", text: d && d.ci ? minus(d.ci) + unit : "없음" }),
+        h("td", { text: !d || d.contains_zero === null || d.contains_zero === undefined ? "—" : d.contains_zero ? "0 포함" : "0 미포함" }),
+        h("td", { class: "is-num", text: count(n) + " · " + count(nRef) }));
+}
+
+// 조건 줄 아래의 차이 칸: 같은 조건·CASE·부위의 기준 대비 차이와 주의할 점.
+function diffBlock(c) {
+    const rows = [];
+    const notes = [];
+    let first = null;
+    const joint = c.analysis === "joint";
+    for (const p of Array.isArray(c.parts) ? c.parts : []) {
+        const x = p.comparison;
+        const at = joint ? p.label + " " : "";
+        if (!x) {
+            if (p.no_comparison) notes.push(at + p.no_comparison);
+            continue;
+        }
+        first = first || x;
+        rows.push(diffRow(at + "평균 절편 길이", x, x.intercept, x.n, x.n_ref), diffRow(at + "평균 ECD", x, x.ecd, x.ecd_n, x.ecd_n_ref));
+        for (const t of x.notes || []) notes.push(at + t);
+    }
+    const b = c.bond;
+    const y = b && b.comparison;
+    if (y) {
+        first = first || y;
+        rows.push(diffRow("BIF", y, y.bif, y.n, y.n_ref), diffRow("GPD", y, y.gpd, y.gpd_n, y.gpd_n_ref));
+        if (b.accuracy_note) notes.push("BIF·GPD: " + b.accuracy_note);
+        const pend = [[y.condition, reviewText(y.review)], [y.reference, reviewText(y.review_ref)]].filter((z) => z[1]).map((z) => z[0] + " " + z[1]);
+        if (pend.length) notes.push("BIF·GPD: 접합선 " + pend.join(", "));
+        for (const t of y.notes || []) notes.push(t);
+    } else if (b && b.no_comparison) {
+        notes.push("접합면: " + b.no_comparison);
+    }
+    if (!rows.length && !notes.length) return null;
+    return h("div", { class: "res-diff" },
+        first ? h("p", { class: "res-diff-title", text: first.reference + " 기준 차이 (" + first.condition + " − " + first.reference + ")" }) : null,
+        rows.length ? h("table", { class: "res-diff-table" },
+            h("thead", {}, h("tr", {}, th("지표"), th("차이", true), th("차이의 " + first.conf + " 구간", true), th("0 포함 여부"), th("die 수 (" + first.condition + " · " + first.reference + ")", true))),
+            h("tbody", {}, rows)) : null,
+        notes.length ? h("ul", { class: "res-diff-notes" }, Array.from(new Set(notes)).map((t) => h("li", { text: t }))) : null);
+}
+
+// 접합면 지표(BIF·GPD) 아래에 붙일 신뢰구간.
+function bondLines(b, key) {
+    const ci = b && b[key + "_ci"];
+    return ci ? [{ text: minus(ci) + (key === "bif" ? "%" : "") }] : [];
+}
+
+// IVL 글자: 값이 없으면 "—", 잠정이면 뒤에 "잠정".
+function ivlText(b) {
+    if (!b || !b.ivl || !b.ivl.text) return "—";
+    return b.ivl.text + (b.ivl_provisional ? " 잠정" : "");
+}
+
+function countText(n) {
+    return Number.isFinite(n) ? String(n) : "—";
+}
+
+function th(text, num) {
+    return h("th", { scope: "col", class: num && "is-num", text });
+}
+
+function td(text, num, extra) {
+    const el = h("td", { class: [num && "is-num", extra] });
+    if (text instanceof Node) el.appendChild(text);
+    else el.textContent = text === null || text === undefined || text === "" ? "—" : String(text);
+    return el;
+}
+
+function conditionTable(conds, anyJoint, showKind) {
+    const showPart = anyJoint;
+    const head = h("tr", {}, th("조건"), showKind ? th("시편 · 분석") : null, th("장수", true), showPart ? th("위치") : null, th("n", true),
+        th("평균 절편 길이 (nm)", true), th("평균의 신뢰구간 (nm)", true), th("ASTM 번호", true), th("평균 ECD (nm)", true),
+        anyJoint ? [th("BIF (%)", true), th("GPD", true), th("계면 void", true), th("주변 pore", true), th("IVL (%)", true), th("접합선", true)] : null);
+    const body = h("tbody");
+    for (const c of conds) {
+        const parts = Array.isArray(c.parts) && c.parts.length ? c.parts : [null];
+        const span = String(parts.length);
+        parts.forEach((p, i) => {
+            const tr = h("tr", { class: i === 0 && "is-first" });
+            if (i === 0) {
+                const note = condNote(c);
+                tr.appendChild(h("th", { scope: "row", rowspan: span, class: "res-cond" }, h("span", { text: c.name }),
+                    S.multi && (c.parts || []).some((x) => x.is_reference) ? h("span", { class: "res-img-cond", text: "차이의 기준" }) : null,
+                    note ? h("span", { class: "res-img-note", text: note }) : null));
+                if (showKind) tr.appendChild(h("td", { rowspan: span, text: kindText(c) }));
+                tr.appendChild(h("td", { rowspan: span, class: "is-num", text: imagesText(c) }));
+            }
+            if (showPart) tr.appendChild(td(p ? p.label : ""));
+            tr.appendChild(td(partN(p), true));
+            tr.append(cell(p ? val(p.intercept) : "", [], "res-main"), td(p ? p.intercept_ci : "", true), td(p ? val(p.astm) : "", true), td(p ? val(p.ecd) : "", true));
+            if (anyJoint && i === 0) {
+                const b = c.bond;
+                tr.append(
+                    cell(b ? val(b.bif) : "—", bondLines(b, "bif"), null, { rowspan: span }),
+                    cell(b ? val(b.gpd) : "—", bondLines(b, "gpd"), null, { rowspan: span }),
+                    h("td", { rowspan: span, class: "is-num", text: countText(b && b.void_count) }),
+                    h("td", { rowspan: span, class: "is-num", text: countText(b && b.pore_count) }),
+                    h("td", { rowspan: span, class: "is-num", text: ivlText(b) }),
+                    cell(lineText(b), b ? [{ text: reviewText(b.review, true), warn: true }] : [], null, { rowspan: span }));
+            }
+            body.appendChild(tr);
+        });
+        const diff = S.multi ? diffBlock(c) : null;
+        if (diff) body.appendChild(h("tr", { class: "res-diff-row" }, h("td", { colspan: String(head.children.length) }, diff)));
+    }
+    return h("div", { class: "ui-table-wrap" }, h("table", { class: "ui-table res-table" }, h("thead", {}, head), body));
+}
+
+function imageTable(imgs, anyJoint) {
+    const head = h("tr", {}, th("이미지"), anyJoint ? th("위치") : null, th("평균 절편 길이 (nm)", true), th("ASTM 번호", true), th("평균 ECD (nm)", true),
+        anyJoint ? [th("BIF (%)", true), th("GPD", true), th("계면 void", true), th("주변 pore", true), th("IVL (%)", true), th("접합선")] : null);
+    const body = h("tbody");
+    S.rowsByRef = new Map();
+    for (const im of imgs) {
+        const st = im.state || {};
+        const done = st.state === "done";
+        const parts = done && Array.isArray(im.parts) && im.parts.length ? im.parts : [null];
+        const span = String(parts.length);
+        const rows = [];
+        const note = noteOf(im);
+        parts.forEach((p, i) => {
+            const tr = h("tr", { class: [!done && "is-dim", i === 0 && "is-first"], dataset: { ref: im.ref } });
+            if (i === 0) {
+                tr.appendChild(h("th", { scope: "row", rowspan: span, class: "res-img" },
+                    h("span", { class: "res-img-name", text: im.file_name }),
+                    h("span", { class: "res-img-cond", text: im.condition_name + (S.caseMixed ? " · " + (im.case_label || "CASE 미정") : "") }),
+                    note ? h("span", { class: ["res-img-note", !done && "is-out"], text: note }) : null));
+            }
+            if (!done) {
+                if (i === 0) tr.appendChild(h("td", { colspan: String((anyJoint ? 10 : 3)), class: "res-out", text: outText(im) }));
+            } else {
+                if (anyJoint) tr.appendChild(td(p ? p.label : ""));
+                tr.append(td(p ? val(p.intercept) : "", true, "res-main"), td(p ? val(p.astm) : "", true), td(p ? val(p.ecd) : "", true));
+                if (anyJoint && i === 0) {
+                    const b = im.bond;
+                    tr.append(
+                        h("td", { rowspan: span, class: "is-num", text: b ? val(b.bif) : "—" }),
+                        h("td", { rowspan: span, class: "is-num", text: b ? val(b.gpd) : "—" }),
+                        h("td", { rowspan: span, class: "is-num", text: countText(b && b.void_count) }),
+                        h("td", { rowspan: span, class: "is-num", text: countText(b && b.pore_count) }),
+                        h("td", { rowspan: span, class: "is-num", text: ivlText(b) }),
+                        h("td", { rowspan: span, class: ["res-line", im.line && im.line.pending && "is-warn"], text: lineName(im) }));
+                }
+            }
+            if (done) {
+                tr.classList.add("is-click");
+                tr.addEventListener("click", () => select(im.ref));
+                if (i === 0) {
+                    tr.tabIndex = 0;
+                    tr.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); select(im.ref); } });
+                }
+            }
+            rows.push(tr);
+            body.appendChild(tr);
+        });
+        S.rowsByRef.set(im.ref, rows);
+    }
+    return h("div", { class: "ui-table-wrap" }, h("table", { class: "ui-table ui-table--compact res-table res-table--images" }, h("thead", {}, head), body));
+}
+
+// 이미지의 접합선 칸: 서버가 준 이름(화면·HTML·Excel이 같다).
+function lineName(im) {
+    if (im.line) return im.line.label;
+    return im.bond_note ? "접합선 없음" : "—";
+}
+
+function noteOf(im) {
+    const out = [];
+    if (im.bond_note) out.push(im.bond_note);
+    if (im.cut_edges) out.push("Cu 내부를 자른 변 " + im.cut_edges + "개");
+    if (im.case_by_user) out.push("CASE 사용자가 정함");
+    if (im.scale_note) out.push(im.scale_note);
+    const u = Array.isArray(im.unchecked) ? im.unchecked : [];
+    if (u.length) out.push("확인 안 함: " + u.join(", "));
+    return out.join(" · ");
+}
+
+function outText(im) {
+    if (im.excluded) return "뺀 이미지: " + (im.excluded.reason || "");
+    const st = im.state || {};
+    if (st.state === "failed") return "분석하지 못했습니다" + (st.message ? ": " + st.message : ".");
+    return st.message || "결과 없음";
+}
+
+// ── 그림 ──
+async function select(ref) {
+    if (!S) return;
+    S.selected = ref;
+    for (const [k, rows] of S.rowsByRef) for (const tr of rows) tr.classList.toggle("is-selected", k === ref);
+    const { ui, api, store } = S.ctx;
+    const v = store.get() || {};
+    const im = (Array.isArray(v.images) ? v.images : []).find((x) => x.ref === ref) || {};
+    const r = (S.res.images || []).find((x) => x.ref === ref) || {};
+    const my = ++S.viewToken;
+    clear(S.viewHost);
+    if (S.viewer) { S.viewer.destroy(); S.viewer = null; }
+    S.viewHost.appendChild(h("p", { class: "res-view-title" }, h("strong", { text: r.file_name || im.file_name || "" }), h("span", { class: "ui-muted", text: "  " + (r.condition_name || "") })));
+    const host = h("div");
+    S.viewHost.appendChild(host);
+    if (r.bond) S.viewHost.appendChild(voidTable(r.bond));
+    const viewer = ui.createViewer(host, { label: (r.file_name || "") + " grain 경계", height: "short", sourceWidth: im.width, sourceHeight: im.height });
+    S.viewer = viewer;
+    try {
+        const base = await loadImage(api, ref, "base", 1600);
+        if (!S || my !== S.viewToken) return;
+        await viewer.setBase(base.blob, { ratio: base.ratio });
+        const b = await loadImage(api, ref, "boundaries", 1600);
+        if (!S || my !== S.viewToken) return;
+        await viewer.addLayer("boundaries", { src: b.blob, label: "grain 경계", kind: "boundary" });
+        const sh = im.shape || {};
+        if (Array.isArray(sh.roi) && sh.roi.length >= 3) viewer.setOutline({ points: sh.roi.map((p) => ({ x: p[0], y: p[1] })), cuts: sh.cut_edges, editable: false, label: "ROI" });
+        if (im.analysis === "joint" && sh.bond) viewer.setBond({ y0: sh.bond.y0, slope: sh.bond.slope, state: sh.bond.source || sh.bond.state, editable: false });
+        if (r.bond && Array.isArray(r.bond.voids) && r.bond.voids.length) {
+            const vb = await loadImage(api, ref, "voids", 1600);
+            if (!S || my !== S.viewToken) return;
+            await viewer.addLayer("voids", { src: vb.blob, label: "void", kind: "other", halo: false });
+        }
+    } catch (err) {
+        if (S && my === S.viewToken) ui.toast.error(err);
+    }
+}
+
+// void 목록(이미지 하나): 위치·폭·두께. 의심 void는 표시한다.
+function voidTable(b) {
+    const list = Array.isArray(b.voids) ? b.voids : [];
+    const box = h("div", { class: "res-voids" });
+    if (!list.length) {
+        const found = Number.isFinite(b.void_count);
+        box.appendChild(h("p", { class: "ui-muted res-voids-title", text: found ? "void 없음" : "void를 찾지 않은 이미지입니다." }));
+        return box;
+    }
+    // 계면 void: 접합선에 닿은 것(IVL에 든다). 주변 pore: 접합선에서 떨어진 것(IVL에 들지 않는다).
+    const nSus = list.filter((v) => v.grade === "suspected").length;
+    const nIf = list.filter((v) => v.grade !== "suspected" && v.interface !== false).length;
+    const nPore = list.length - nSus - nIf;
+    box.appendChild(h("p", { class: "res-voids-title", text: "계면 void " + nIf + "개 · 주변 pore " + nPore + "개" + (nSus ? " · 의심 " + nSus + "개" : "") + " (왼쪽부터)" }));
+    const head = h("tr", {}, th("#", true), th("위치 (nm)", true), th("폭 (nm)", true), th("두께 (nm)", true), th("종류"));
+    const body = h("tbody");
+    list.forEach((v, i) => {
+        const sus = v.grade === "suspected";
+        const kind = v.interface === false ? "주변 pore" : "계면 void";
+        body.appendChild(h("tr", { class: sus && "is-sus" }, td(String(i + 1), true), td(val(v.x_center_nm), true), td(val(v.width_nm), true), td(val(v.thickness_nm), true),
+            h("td", { class: "res-void-grade", text: sus ? "의심 · " + kind : kind })));
+    });
+    box.appendChild(h("div", { class: "ui-table-wrap res-voids-wrap" }, h("table", { class: "ui-table ui-table--compact res-table" }, h("thead", {}, head), body)));
+    return box;
+}

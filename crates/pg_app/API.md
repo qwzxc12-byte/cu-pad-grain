@@ -1,0 +1,390 @@
+# cu-pad-grain 서버 API
+
+화면(ui/)과 서버(pg_app·pg_session) 사이의 약속이다. 서버는 `127.0.0.1`에만 묶이고, 모든 `/api/` 요청에는
+`X-Session-Token` 머리말(화면 파일 `<meta name="session-token">`의 값)이 있어야 한다. POST에는 브라우저가 붙이는
+`Origin`이 같은 주소여야 한다(pg_httpd가 검사한다).
+
+아래 ```` ```json example=이름 ```` 블록은 실제 응답과 꼴을 대조하는 시험(`tests/http.rs`, `tests/api_doc.rs`)이 읽는다.
+키 `"…"`가 있는 객체는 일부만 적은 것이다.
+
+## 1. 흐름
+
+화면 단계는 넷이고 서버 단계(`stage`)는 셋이다.
+
+| 화면 | 서버 `stage` | 하는 일 |
+|---|---|---|
+| 1 입력 | `collect` | 파일·폴더 올리기, 시편(CASE)·분석 고르기, 픽셀 크기 넣기 |
+| 2 ROI 확인 | `roi` | 자동 ROI(분석 2면 접합선·void도)를 보고 틀린 것만 고친다. void 검출이 뒤에서 돈다 |
+| 3 결과 | `results` | grain 분석이 뒤에서 돌고, 끝나면 결과를 본다 |
+| 4 보고서 | `results` | 제목을 정하고 HTML·Excel을 저장한다 |
+
+- 조건은 폴더 이름으로 정한다(첫 폴더마다, 그 아래 폴더가 둘 이상이면 둘째 폴더). 폴더 없이 올린 파일은 `기본 조건`.
+- 시편: `case1`(CASE 1 접합 pad, 정면 90° 관찰) / `case2`(CASE 2 FIB 구조물, 52° 비스듬히 관찰, 세로 1/sin 52°).
+  장비 정보로 자동 판별한 값이 기본이다.
+- 분석: `grain`(결정 size) / `joint`(joint void + 결정 size: 접합선 위아래를 나눠 재고 BIF·GPD·void 수를 낸다).
+  CASE 1의 기본은 `joint`, CASE 2는 늘 `grain`이다.
+- 한 이미지에는 구조물 하나만 분석한다. 자동 ROI가 구조물을 둘 이상 찾은 이미지는 `구조물이 여러 개라 제외`로
+  자동으로 빠진다(2단계에서 [다시 넣기]로 되살려 ROI를 그릴 수 있다). 이온빔 영상이 아닌 이미지도 빠진다.
+- 확인 표시(`flags`)는 넷뿐이다: `roi_check`(ROI 확인), `bond_check`(분석 2의 접합선 확인), `void_check`(void 확인),
+  `analysis_failed`(분석 실패). 확인하지 않아도 분석은 시작할 수 있다(자동 값으로 분석하고 보고서 부록에 '확인 안 함'으로 적는다).
+- 조건이 여럿이면 차이 통계의 기준은 묶음마다 첫 조건(이름순)이다.
+
+## 2. 오류
+
+앱 오류는 `{"error": {"code", "message"}}`이고 `message`는 그대로 보여 줄 한국어 문장이다.
+
+| code | HTTP | 뜻 |
+|---|---|---|
+| `bad_request` | 400 | 요청 꼴·값이 틀림 |
+| `wrong_stage` | 409 | 지금 단계에서 할 수 없음 |
+| `not_ready` | 409 | 다음 단계로 갈 조건이 모자람, 그림이 아직 없음 |
+| `already_uploaded` | 409 | 같은 경로·같은 내용 파일을 다시 올림(화면은 '건너뜀') |
+| `candidate_changed` | 409 | 확인하려던 접합선 후보가 그사이 바뀜(다시 읽어 새 후보를 보인다) |
+| `not_found` | 404 | 없는 이미지·조건·주소 |
+| `too_large` | 413 | 이미지 수·화소 합·파일 크기 한도 |
+| `unreadable_file` | 422 | 읽을 수 없는 파일 |
+| `internal` | 500 | 프로그램 결함 |
+
+pg_httpd가 거절한 요청(토큰·Host·Origin)은 403 `{"error": "문장"}`이다.
+
+```json example=error
+{
+  "error": { "code": "not_ready", "message": "픽셀 크기를 넣어 주세요(1장)." }
+}
+```
+
+## 3. GET
+
+| 주소 | 응답 |
+|---|---|
+| `/api/view` | 지금 단계의 세션 보기(4절) |
+| `/api/results` | 결과 표(5절). `results` 단계에서만 |
+| `/api/image?ref=&kind=&max=&format=` | 그림. `kind`: `base`(분석용 영상), `thumb`(긴 변 256 이하), `boundaries`(grain 경계 투명 PNG, 분석 뒤), `voids`(void 투명 PNG: 의심 주황·확정 빨강, void를 찾은 뒤). `max` 긴 변(16~8192, 기본 1600), `format` `png`(기본)·`jpeg`. 머리말 `X-Image-Scale`(원본 몇 화소가 그림 1화소), `X-Image-Width`, `X-Image-Height` |
+| `/api/report.html?tz=` / `/api/report.xlsx?tz=` | 보고서 파일(`Content-Disposition: attachment`, `X-File-Name`). `results` 단계에서 분석이 끝난 뒤. `tz`는 UTC보다 앞선 분(한국 540) |
+| `/api/report/data?max=&tz=` | 보고서 자료 JSON(pg_report `ReportInput`, 개발·시험용) |
+
+## 4. 세션 보기 `GET /api/view`
+
+모든 단계에 공통으로 있는 키: `stage`, `stage_label`, `steps`, `program_version`, `memory_notice`, `image_count`,
+`seq`(보기의 차례 번호. 더 큰 쪽이 새 상태이고, 이미 받은 것보다 작은 보기는 버린다),
+`progress`(void 검출·분석 진행. `running`이면 화면이 1초마다 다시 읽는다), `report_title`(정한 제목, 없으면 조건 이름으로 만든 제목).
+
+### 4.1 1 입력(`collect`)
+
+- `images[]`: 올린 이미지(조건 순서 → 경로 순). `needs_pixel`이면 픽셀 크기를 물어야 한다. `case`는 지금 쓸 CASE,
+  `auto_case`는 장비 정보로 판별한 CASE(없으면 null), `case_by_user`는 CASE를 사용자가 정했는지.
+  `excluded`가 있으면 자동으로 빠진 이미지다.
+  - `pixel`: `ask`(픽셀 크기를 사용자에게 받는 이미지인지. 장비 정보에 있으면 false), `value`(넣은 값), `own`(이 이미지에 따로
+    넣었는지), `recorded_nm`(장비 정보 값), `w_nm`·`h_nm`(지금 쓰는 가로·세로 nm/px, 세로는 보정 포함. 못 정했으면 null).
+  - `device`: `ask`(장비가 높이를 보정했는지 받는 이미지인지: 사용자가 고른 CASE 2이고 장비 정보에 읽을 수 있는 보정 기록이 없음),
+    `answer`(`yes` 보정함 / `no` 보정하지 않음 / `unknown` 모름 / null 아직 안 고름), `label`, `factor`(세로에 곱하는 남은 배율),
+    `unverified`('장비 보정 여부 미확인').
+- `conditions[]`: 조건마다 `auto_case`(장비 정보 판별, 조건 안에서 다르거나 없으면 null), `case`(지금 쓸 CASE),
+  `case_chosen`(사용자가 골랐는지), `analysis`(CASE 1 이미지가 있으면 그 이미지의 분석), `needs_pixel`(픽셀 크기가 없는 장수).
+  `cases[]`는 지금 쓰는 CASE마다의 장수(case가 null이면 아직 모름), `case_mixed`는 그것이 둘 이상인지, `auto_mixed`는 장비 정보 판별이
+  섞였는지, `unknown_case`는 장비 정보로 알 수 없는 장수, `missing_case`는 그 이미지들에만 쓰기로 고른 CASE.
+- `pixel`: `needed`(픽셀 크기가 없는 장수), `bulk`(한 번에 넣기가 바꾸는 장수: 따로 넣은 이미지는 빠진다),
+  `value`(한 번에 넣은 값, 없거나 여럿이면 null).
+- `next`: `{action: "start_roi", label, can, reasons}`. `can`이 거짓이면 `reasons`를 보인다.
+
+```json example=view_collect
+{
+  "stage": "collect",
+  "stage_label": "1 입력",
+  "steps": [{ "step": 1, "id": "collect", "label": "입력", "current": true }],
+  "program_version": "0.3.1",
+  "memory_notice": "올린 이미지와 결과는 …",
+  "image_count": 5,
+  "progress": { "running": false, "done": 0, "total": 0, "current": null, "message": "" },
+  "report_title": "조건 A · 조건 B grain size 비교",
+  "images": [
+    {
+      "ref": "i0123456789ab",
+      "file_name": "die 0.tif",
+      "path": "로트/조건 A/die 0.tif",
+      "condition": "f0123456789ab",
+      "condition_name": "조건 A",
+      "case": "case1",
+      "auto_case": "case1",
+      "case_by_user": false,
+      "analysis": "joint",
+      "needs_pixel": false,
+      "pixel": { "ask": false, "value": null, "own": false, "recorded_nm": 3.37, "w_nm": 3.37, "h_nm": 3.37 },
+      "device": { "ask": false, "answer": null, "label": "장비 보정 꺼짐(장비 정보)", "factor": 1, "unverified": false },
+      "width": 384,
+      "height": 270,
+      "excluded": { "code": "multiple_structures", "reason": "구조물이 여러 개라 제외", "can_restore": true }
+    }
+  ],
+  "conditions": [
+    {
+      "id": "f0123456789ab",
+      "name": "조건 A",
+      "image_count": 2,
+      "auto_case": "case1",
+      "case": "case1",
+      "case_chosen": false,
+      "case_mixed": false,
+      "auto_mixed": false,
+      "unknown_case": 0,
+      "missing_case": null,
+      "cases": [{ "case": "case1", "count": 2 }],
+      "case_label": "CASE 1 접합 pad",
+      "analysis": "joint",
+      "analysis_label": "joint void + 결정 size",
+      "needs_pixel": 0
+    }
+  ],
+  "pixel": { "needed": 1, "bulk": 1, "value": 3.37 },
+  "warnings": ["같은 내용의 파일이 …"],
+  "example_loaded": false,
+  "limits": { "max_images": 300, "max_file_bytes": 1073741824 },
+  "next": { "action": "start_roi", "label": "다음", "can": false, "reasons": ["픽셀 크기를 넣어 주세요(1장)."] },
+  "seq": 7
+}
+```
+
+### 4.2 2 ROI 확인(`roi`)과 3 결과(`results`)
+
+- `images[]`: 확인이 필요한 이미지(`needs_check`)가 맨 앞, 뺀 이미지가 맨 뒤(그 안에서는 조건 순서 → 경로 순).
+  - `shape.roi`: ROI 꼭짓점 `[[x, y], ...]`(분석용 영상의 화소 가장자리 좌표). `roi_edited`: 손으로 고쳤는지.
+    `cut_edges`: 사용자가 고른 'Cu 내부를 자른 변'의 번호(변 `i`는 꼭짓점 `i`에서 `i+1`로). 그 변에서 끝난 절편은 ½로 세고 닿은 grain은 평균 ECD에서 뺀다.
+  - `shape.bond`: 분석 2의 접합선 `{y0, slope, source, label, review, candidate, state}`(`label`·`review`는 화면·보고서가 함께 쓰는 이름(자동 / 후보(확인 안 함) / 자동 후보 확인 / 직접 위치 수정)과 검토 상태, `candidate`는 확인할 후보의 지문(자신 있는 자동 선이나 직접 고친 선이면 null), `source`: `auto`·`candidate`(확인 안 한 후보)·`confirmed`(지금 후보를 [맞음])·`manual`, y = y0 + slope·x, `state`: `auto`·`candidate`(확인 필요 후보)·`manual`).
+    고르는 순서: 사용자가 끈 선 → ROI 안에서 찾은 선(ROI를 고치면 새 ROI로 다시 찾는다) → pad 찾기가 절연막에서 찾은 선.
+    없으면 null이고, 그 이미지는 ROI 전체로 결정 size만 잰다(BIF·GPD·void 없음). 선을 그으면 분석 2 전체로 다시 잰다.
+  - `shape.voids`: 분석 2만. `{state}`: `computing`(찾는 중), `no_line`(접합선이 없어 못 찾음), `auto`, `needs_confirm`, `not_found`, 그리고 찾았으면 `count`(void 수). 분석 1이면 null.
+  - `flags[]`: `{code, label, message, sig, can_accept, resolved}`(`sig`는 지금 자동 값의 지문). `can_accept`이면 [맞음]을 누를 수 있다.
+  - `analysis_state.state`: `not_started`(2단계), `queued`, `running`, `done`, `failed`, `waiting`(void 찾는 중, `message`에 사유), `excluded`, `not_ready`.
+- `summary`: `total`, `to_check`(확인이 필요한 장수), `excluded`, `analyzable`.
+- `next`(2단계): `{action: "start_analysis", label: "분석 시작"}` 또는 이미 모두 분석했으면 `{action: "results", label: "결과 보기"}`.
+  분석할 이미지가 하나도 없으면(모두 빠짐) `can: false`이고 `reasons`에 사유가 있다.
+- 3단계에는 `results_ready`(분석이 다 끝났는지)와 `next: {action: "report"}`가 있다.
+
+```json example=view_roi
+{
+  "…": "",
+  "stage": "roi",
+  "images": [
+    {
+      "ref": "i0123456789ab",
+      "file_name": "die 0.tif",
+      "path": "로트/조건 A/die 0.tif",
+      "condition": "f0123456789ab",
+      "condition_name": "조건 A",
+      "case": "case1",
+      "analysis": "joint",
+      "width": 384,
+      "height": 270,
+      "included": true,
+      "excluded": null,
+      "shape": {
+        "roi": [[10.5, 20.0], [370.0, 20.0], [370.0, 250.0], [10.5, 250.0]],
+        "roi_edited": false,
+        "cut_edges": [],
+        "bond": { "y0": 135.2, "slope": 0.001, "source": "auto", "label": "자동", "review": "확인 필요 없음", "candidate": null, "state": "auto" },
+        "voids": null
+      },
+      "flags": [
+        { "code": "roi_check", "label": "ROI 확인", "message": "ROI가 Cu 영역과 맞는지 봐 주세요.", "sig": "0123456789abcdef", "can_accept": true, "resolved": false }
+      ],
+      "needs_check": true,
+      "analysis_state": { "state": "not_started", "message": "" }
+    }
+  ],
+  "summary": { "total": 5, "to_check": 1, "excluded": 0, "analyzable": 5 },
+  "conditions": [],
+  "next": { "action": "start_analysis", "label": "분석 시작", "can": true, "reasons": [] }
+}
+```
+
+```json example=view_results
+{
+  "…": "",
+  "stage": "results",
+  "results_ready": true,
+  "next": { "action": "report", "label": "보고서", "can": true, "reasons": [] }
+}
+```
+
+## 5. 결과 `GET /api/results`
+
+분석이 끝나지 않았으면 `{ready: false, title, done, total}`만 준다. 끝나면:
+
+- `conditions[]`: **(조건, CASE, 분석)마다 한 줄**이다. 한 조건에 CASE 1과 CASE 2가 섞이면 줄이 나뉘고, 장수·값·`bond`는 그 줄의 이미지(`images[]` ref)만 센다.
+  `n_images`(계산에 쓰는 장수), `n_measured`(그 가운데 분석이 끝난 장수), `n_excluded`(뺀 장수), `case_by_user`(CASE를 사용자가 정한 장수),
+  `n_unverified`(장비 보정 여부 미확인 장수). CASE를 정하지 못한 이미지는 `case`·`analysis`가 null인 줄에 따로 센다. 줄마다 `parts[]`(
+  부위마다 `n`은 값이 있는 장수, `n_missing`은 그 부위가 나와야 하는데 값이 없는 장수. 분석 1은 `전체` 하나, 분석 2는 `위 pad`·`아래 pad`). 값은 `{value, text, unit}`
+  (`text`는 표시 규칙으로 반올림한 글자, 단위는 따로). `intercept`는 평균 절편 길이(nm, 이미지마다 낸 값의 평균),
+  `intercept_ci`는 그 신뢰구간 글자(이미지가 1장이면 null), `astm`은 ASTM E112 grain size 번호 G(`{value, text}`),
+  `ecd`는 평균 ECD(nm). 분석 2는 `bond`: BIF(%)·GPD·void 수와 IVL·void 크기(아래).
+- `bond.void_count`: **계면 void 수** = 확정 void 가운데 접합선과의 틈이 그 void의 두께 이하인 덩어리(IVL에 드는 것)의 수.
+  `bond.pore_count`: **주변 pore 수** = void 검출 띠 안의 확정 void 가운데 계면 void가 아닌 것의 수(IVL에 들지 않는다).
+  이미지는 void를 찾지 않았으면 둘 다 null, 조건은 들어간 이미지의 합(정수). 의심 void는 어느 쪽에도 세지 않는다.
+- `bond`의 IVL·void 칸(조건과 이미지 같음):
+  - `ivl`: IVL(Interface Void Loading, `unit` percent, 값은 0~1). BIF 분모와 같은 겹침 구간의 열 가운데 계면 **확정**
+    void(접합선과의 틈이 그 void의 두께 이하인 덩어리)가 가로로 걸친 열의 비율이다. 조건값은 BIF처럼 합의 비(확정 void가 놓인 길이 합 ÷ 겹침 길이 합).
+    void를 찾지 못한 이미지는 null이고 조건값에서 빠진다.
+  - `ivl_with_suspected`: 의심 void까지 넣은 IVL. `ivl_provisional`: void를 보지 못한 열이 있거나(검토 범위 < 1) IVL이 없는
+    이미지가 섞였으면 true(화면에 '잠정'으로 보인다).
+  - `void_area_nm2`(`unit` nm2, 확정 계면 void 넓이 합), `void_mean_width_nm`·`void_max_width_nm`(확정 계면 void의 접합선 방향 폭 평균·최대, nm). 주변 pore는 넣지 않는다.
+    void를 찾지 않았으면 null, 확정 void가 없으면 넓이는 0이고 폭은 null.
+  - 이미지의 `bond.voids[]`: void마다 `{x_center_nm, width_nm, thickness_nm, area_nm2, grade, interface}`. 같은 등급 화소를 8-이웃으로 묶은
+    덩어리이고 접합선을 따라 왼쪽부터 놓인다. `x_center_nm`은 접합선을 따라 잰 위치(영상 왼쪽 끝에서), `width_nm`은 접합선 방향 길이,
+    `thickness_nm`은 접합선에 수직인 두께(CASE 2면 세로 보정을 넣은 픽셀 크기로 잰다), `grade`는 `confirmed`(확정)·`suspected`(의심), `interface`는 계면 void면 true, 주변 pore면 false.
+- `images[]`: 이미지마다 같은 값(`parts`, `bond`. 이미지의 `bond`에는 `provisional`과 `voids`가 더 있다)과 `state`(분석 상태), `unchecked`(확인하지 않은 표시 이름), `excluded`,
+  `bond_note`(분석 2인데 접합선이 없어 결정 size만 잰 이미지면 `"접합선 없음 — 결정 size만"`, 아니면 null. 이때 `parts`는 `전체` 하나).
+  `bond_source`는 접합선을 정한 방법(`auto`·`candidate`·`confirmed`·`manual`, 분석 2가 아니거나 선이 없거나 재지 않았으면 null),
+  `cut_edges`는 'Cu 내부를 자른 변' 수, `scale_note`는 `"장비 보정 여부 미확인"` 또는 null.
+  `line`은 접합선 하나의 `{source, label, detection, review, pending, contributes}`(검출 출처, 지금 후보에 대한 확인, 미확인인지, 지표에 들어갔는지) 또는 null.
+  조건 차이: 부위마다 `is_reference`(이 줄이 기준), `comparison`(기준이 아니면 `{reference, condition, conf, n_ref, n, intercept, ecd, ecd_n_ref, ecd_n, notes[]}`,
+  차이는 `condition − reference`), `no_comparison`(비교가 없는 사유). `bond`도 같은 칸과 `comparison`의 `bif`(%p)·`gpd`(무차원)·`review`·`review_ref`를 준다.
+  차이 하나는 `{value, text(부호 붙임), unit, ci: "하한~상한"|null, contains_zero}`이고 낼 수 없으면 null이다(0으로 쓰지 않는다). 값·구간·자릿수는 보고서 표와 같다.
+  `bond.bif_ci`·`gpd_ci`는 조건값의 신뢰구간 글자, `bond.review`는 `{pending, total, images[{ref, file_name}]}`(확인하지 않은 접합선), `accuracy_note`는 정확도 안내.
+  조건의 `bond.n_dies`는 BIF를 낸 die 수, `bond.line_counts`는 접합선을 정한 방법별 장수(`candidate` = 확인 안 한 후보).
+  조건의 `parts`에는 그런 이미지(접합선 없음)가 있으면 `위 pad`·`아래 pad` 뒤에 `전체` 줄이 더 붙는다.
+
+```json example=results
+{
+  "ready": true,
+  "title": "조건 A · 조건 B grain size 비교",
+  "conditions": [
+    {
+      "name": "조건 A",
+      "case": "case1",
+      "case_label": "CASE 1 접합 pad",
+      "case_by_user": 0,
+      "analysis": "joint",
+      "analysis_label": "joint void + 결정 size",
+      "n_images": 2,
+      "n_measured": 2,
+      "n_excluded": 0,
+      "n_unverified": 0,
+      "images": ["i0123456789ab"],
+      "parts": [
+        {
+          "position": "upper",
+          "label": "위 pad",
+          "is_reference": true,
+          "comparison": null,
+          "no_comparison": null,
+          "n": 2,
+          "n_missing": 0,
+          "intercept": { "value": 412.3, "text": "412", "unit": "nm" },
+          "intercept_ci": "380~444",
+          "astm": { "value": 20.6, "text": "20.6" },
+          "ecd": { "value": 512.1, "text": "512", "unit": "nm" }
+        }
+      ],
+      "bond": {
+        "bif": { "value": 0.42, "text": "42.0", "unit": "percent" },
+        "gpd": { "value": 0.31, "text": "0.310", "unit": "ratio" },
+        "bif_ci": "20.0~64.0",
+        "gpd_ci": null,
+        "accuracy_note": "정확도를 확인하지 않은 값입니다.",
+        "is_reference": true,
+        "comparison": null,
+        "no_comparison": null,
+        "review": { "pending": 1, "total": 2, "images": [{ "ref": "i0123456789ab", "file_name": "die 1.tif" }] },
+        "n_dies": 2,
+        "line_counts": { "auto": 1, "candidate": 1, "confirmed": 0, "manual": 0 },
+        "void_count": 2,
+        "pore_count": 3,
+        "ivl": { "value": 0.031, "text": "3.1", "unit": "percent" },
+        "ivl_with_suspected": { "value": 0.052, "text": "5.2", "unit": "percent" },
+        "ivl_provisional": false,
+        "void_area_nm2": { "value": 5200, "text": "5200", "unit": "nm2" },
+        "void_mean_width_nm": { "value": 82.5, "text": "82.5", "unit": "nm" },
+        "void_max_width_nm": { "value": 95, "text": "95.0", "unit": "nm" }
+      }
+    }
+  ],
+  "images": [
+    {
+      "ref": "i0123456789ab",
+      "file_name": "die 0.tif",
+      "path": "로트/조건 A/die 0.tif",
+      "condition_name": "조건 A",
+      "case": "case1",
+      "case_label": "CASE 1 접합 pad",
+      "case_by_user": false,
+      "analysis": "joint",
+      "included": true,
+      "excluded": null,
+      "state": { "state": "done", "message": "" },
+      "unchecked": ["ROI 확인"],
+      "parts": [
+        {
+          "position": "upper",
+          "label": "위 pad",
+          "intercept": { "value": 412.3, "text": "412", "unit": "nm" },
+          "astm": { "value": 20.6, "text": "20.6" },
+          "ecd": { "value": 512.1, "text": "512", "unit": "nm" },
+          "grain_count": 41
+        }
+      ],
+      "bond": {
+        "bif": { "value": 0.42, "text": "42.0", "unit": "percent" },
+        "gpd": { "value": 0.31, "text": "0.310", "unit": "ratio" },
+        "void_count": 1,
+        "pore_count": 0,
+        "provisional": true,
+        "ivl": { "value": 0.031, "text": "3.1", "unit": "percent" },
+        "ivl_with_suspected": { "value": 0.052, "text": "5.2", "unit": "percent" },
+        "ivl_provisional": false,
+        "void_area_nm2": { "value": 2600, "text": "2600", "unit": "nm2" },
+        "void_mean_width_nm": { "value": 95, "text": "95.0", "unit": "nm" },
+        "void_max_width_nm": { "value": 95, "text": "95.0", "unit": "nm" },
+        "voids": [
+          {
+            "x_center_nm": { "value": 1250.4, "text": "1250", "unit": "nm" },
+            "width_nm": { "value": 95, "text": "95.0", "unit": "nm" },
+            "thickness_nm": { "value": 30, "text": "30.0", "unit": "nm" },
+            "area_nm2": { "value": 2600, "text": "2600", "unit": "nm2" },
+            "grade": "confirmed",
+            "interface": true
+          }
+        ]
+      },
+      "cut_edges": 0,
+      "scale_note": null,
+      "line": { "source": "auto", "label": "자동", "detection": "자동 검출", "review": "확인 필요 없음", "pending": false, "contributes": true },
+      "bond_source": "auto",
+      "bond_note": null
+    }
+  ]
+}
+```
+
+## 6. POST
+
+본문은 JSON 객체다(파일 올리기는 바이트). 응답은 `{ok: true, view: <세션 보기>, ...}`(따로 적은 것 말고).
+
+| 주소 | 본문 | 단계 | 하는 일 |
+|---|---|---|---|
+| `/api/upload` | 파일 바이트. 머리말 `X-File-Name`(퍼센트 인코딩 파일 이름), `X-Rel-Path`(폴더로 올리면 상대 경로, 예: `조건A/a.tif`) | collect | 이미지 하나 올리기. 응답 `{ok, id, image_count}`(보기 없음). 이미지가 하나도 없을 때 ROI 설정 파일(`roi-settings.txt`)을 다시 읽고, 틀린 줄이 있으면 `bad_request` |
+| `/api/example` | `{}` | collect | 예시 이미지(합성, 조건 2개 × 3장) 넣기. 응답에 `ids` |
+| `/api/images/clear` | `{}` | collect | 올린 이미지 모두 지우기 |
+| `/api/image/remove` | `{ref}` | collect | 이미지 하나 지우기 |
+| `/api/setup` | `{condition?: 조건 id(없으면 모든 조건), case?: "case1"\|"case2"\|"auto", missing_case?: "case1"\|"case2"\|"auto", analysis?: "grain"\|"joint"}` | collect | 시편·분석 고르기. CASE 2는 늘 결정 size로 분석한다. `missing_case`는 장비 정보로 CASE를 알 수 없는 이미지에만 쓴다(조건의 `case`를 고르지 않았을 때) |
+| `/api/pixel-size` | `{pixel_size_nm: 수 \| null, ref?}` | collect | `ref`가 없으면 장비 정보에 픽셀 크기가 없는 이미지 모두에 같은 값(0.001~1000000 nm/px. 따로 넣은 이미지는 그대로). `ref`를 주면 그 이미지에만(장비 정보에 있으면 `bad_request`). 응답에 `changed`(바꾼 장수) |
+| `/api/device-correction` | `{answer: "yes"\|"no"\|"unknown"\|null, ref?}` | collect | 장비가 높이를 보정했는지. `ref`가 없으면 `device.ask`인 이미지 모두에. 장비 정보에 읽을 수 있는 기록이 있는 이미지는 받지 않는다. 응답에 `changed` |
+| `/api/condition/rename` | `{id, name}` | collect | 조건 이름 바꾸기(80자까지) |
+| `/api/stage` | `{to: "collect"\|"roi"\|"results"}` | | 단계 옮기기. `roi`: 1→2(모자란 입력이나 고르지 않은 장비 보정 여부가 있으면 `not_ready`. 자동으로 빠진 이미지만 있어도 갈 수 있다) 또는 3→2. `results`: 2→3(분석 시작. 이미 분석한 이미지는 다시 돌리지 않는다). `collect`: 2·3→1 |
+| `/api/roi` | `{ref, points: [[x, y], ...], cut_edges?: [변 번호, ...]}` | roi | ROI를 다각형으로(다시 그리기·꼭짓점 고치기). 3~10000점, 자기 교차 없음, 너무 작으면 `bad_request`. `cut_edges`는 새 다각형의 'Cu 내부를 자른 변'(없으면 하나도 없음). 번호가 틀리면 아무것도 바꾸지 않고 `bad_request` |
+| `/api/roi/cuts` | `{ref, cut_edges: [변 번호, ...]}` | roi | ROI 모양은 그대로 두고 'Cu 내부를 자른 변'만 바꾼다(`roi_edited`는 바뀌지 않는다). 그 이미지는 다시 잰다 |
+| `/api/roi/reset` | `{ref}` | roi | 자동 ROI로 되돌리기('Cu 내부를 자른 변'도 모두 푼다) |
+| `/api/roi/tune` | `{}` | roi | ROI 설정 찾기를 뒤에서 시작한다. 정답은 들어가는 이미지 가운데 `roi_edited`인 것(앞의 20장). 하나도 없거나 이미 도는 중이면 `bad_request`. 응답은 GET `/api/roi/tune`과 같다 |
+| `/api/roi/tune/cancel` | `{}` | | 찾기를 그만둔다 |
+| `/api/roi/tune/apply` | `{}` | roi | 찾은 설정을 `roi-settings.txt`로 저장하고(있던 파일은 `roi-settings-이전-N.txt`로 남는다) 손대지 않은 이미지의 자동 ROI를 다시 찾는다. 손으로 맞춘 ROI는 그대로다. 파일을 쓰지 못하면 아무것도 바꾸지 않는다. 응답에 `changed`(ROI가 바뀐 이미지 수), `path`, `kept`(남긴 옛 파일 이름이나 null). 찾은 것이 없으면 `not_ready` |
+| `/api/bond` | `{ref, y0, slope}` 또는 `{ref, reset: true}` | roi | 분석 2의 접합선 정하기(기울기 -1~1, 영상 안) / 자동으로 되돌리기(그 후보의 확인도 지운다). `{ref, reset: true, keep_review: true}`는 방금 옮긴 것을 되돌리며 옮기기 전의 확인을 남긴다 |
+| `/api/bond/accept` | `{ref, candidate}` | roi | 지금 접합선 후보를 위치 그대로 쓰기로 확인(선 좌표는 바뀌지 않는다). `candidate`(= `shape.bond.candidate`)가 지금 후보와 다르면 `candidate_changed`. 같은 후보를 다시 보내면 그대로다. 응답에 `accepted`(이번에 바뀌었는지) |
+| `/api/flag/accept` | `{ref, flag}` | roi | 표시 하나를 [맞음]으로 |
+| `/api/flag/accept-all` | `{ref, seen?: [{flag, sig}]}` | roi | 그 이미지의 [맞음]을 할 수 있는 표시를 모두(편집 보기의 [완료]). `seen`을 주면 보고 있던 표시 가운데 지문이 지금과 같은 것만 처리한다. 응답에 `accepted`(처리한 수), `changed`(그사이 바뀌어 처리하지 않은 표시) |
+| `/api/exclude` | `{ref}` | roi | [이 이미지 빼기] |
+| `/api/restore` | `{ref}` | roi | 뺀 이미지 [다시 넣기] |
+| `/api/report/title` | `{title}` | 언제나 | 보고서 제목(200자까지, 빈 글자면 조건 이름으로 자동) |
+| `/api/close` | `{}` | 언제나 | 프로그램 끝내기. 응답 `{ok, message}` |
+
+```json example=upload
+{ "ok": true, "id": "i0123456789ab", "image_count": 1 }
+```

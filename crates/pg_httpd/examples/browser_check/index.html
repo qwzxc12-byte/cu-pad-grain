@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="session-token" content="{{TOKEN}}">
+<title>pg_httpd 브라우저 확인</title>
+<link rel="stylesheet" href="/check.css">
+<main>
+<h1>pg_httpd 브라우저 확인</h1>
+<p>이 화면은 개발용 확인 서버가 보여 주는 것입니다. 아래 항목이 모두 '통과'이면 정상입니다.</p>
+<p id="summary" aria-live="polite">확인하는 중입니다…</p>
+<ol id="results"></ol>
+<p><button type="button" id="quit">확인 서버 종료</button></p>
+</main>
+<script>document.documentElement.dataset.inline = "ran";</script>
+<script src="/check.js" defer></script>
+</html>

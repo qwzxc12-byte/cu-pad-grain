@@ -1,0 +1,37 @@
+/* 공통 부품 시연 페이지(kit.html) 전용. 본 프로그램 화면에서는 읽지 않는다. */
+
+.kit-layout {
+  display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 20px;
+  max-width: var(--page-max); margin: 0 auto; padding: 16px 20px 60px; width: 100%;
+}
+.kit-nav { position: sticky; top: 12px; align-self: start; max-height: calc(100vh - 24px); overflow: auto; }
+.kit-nav ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.kit-nav a { display: block; padding: 5px 10px; border-radius: var(--radius); color: var(--ink); text-decoration: none; font-size: var(--fs-small); }
+.kit-nav a:hover { background: var(--tint); }
+.kit-main { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+.kit-main:focus { outline: none; }
+.kit-demo-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-start; }
+.kit-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; align-items: start; }
+.kit-log {
+  margin: 0; padding: 8px 10px; max-height: 220px; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius);
+  background: #f7f9f8; font: 12.5px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.kit-icons { display: flex; flex-wrap: wrap; gap: 8px; }
+.kit-icon { display: inline-flex; flex-direction: column; align-items: center; gap: 2px; width: 84px; padding: 6px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); font-size: 11px; color: var(--ink-soft); }
+.kit-icon .ui-icon { width: 22px; height: 22px; color: var(--ink); }
+.kit-boot-note { margin: 10px 20px 0; padding: 10px 14px; border-radius: var(--radius); background: var(--err-bg); color: var(--err-ink); border: 1px solid var(--err-line); font-weight: 700; }
+.kit-viewer-layout { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 14px; align-items: start; }
+.kit-viewer-side { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.kit-kbd-list { margin: 0; padding-left: 18px; font-size: var(--fs-small); }
+.kit-kbd-list li { margin-bottom: 3px; }
+.kit-shell-demo { border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.kit-shell-demo .app-status { position: static; }
+
+@media (max-width: 1100px) {
+  .kit-viewer-layout { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 820px) {
+  .kit-layout { grid-template-columns: minmax(0, 1fr); padding: 12px; }
+  .kit-nav { position: static; max-height: none; }
+  .kit-nav ul { flex-direction: row; flex-wrap: wrap; }
+}

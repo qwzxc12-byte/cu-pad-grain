@@ -1,0 +1,16 @@
+/target/
+**/*.rs.bk
+__pycache__/
+*.pyc
+.codex-attachments/
+# 실행 파일은 최신 하나만 올린다(나머지는 소스에서 빌드한다)
+/dist/*.exe
+!/dist/cu-pad-grain-0.4.10.exe
+# 회사 PC에서 쓰는 설정·이미지가 실수로 올라가지 않게 한다
+/roi-settings.txt
+/dist/roi-settings*.txt
+!/dist/roi-settings-틀.txt
+/시연 결과/
+# 빈 파일
+/cdfind.rs
+/xlsx.rs

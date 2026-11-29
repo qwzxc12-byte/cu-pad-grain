@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="session-token" content="__SESSION_TOKEN__">
+<meta name="app-version" content="__APP_VERSION__">
+<title>Cu pad 분석 — 서버 동작 확인</title>
+<script src="/dev/dev.js" defer></script>
+</head>
+<body>
+<h1>서버 동작 확인(개발용)</h1>
+<p>화면 담당이 서버 API를 시험하는 페이지입니다. 실제 화면은 <a href="/">처음 화면</a>에서 엽니다.</p>
+<p id="memory">올린 이미지와 분석 결과는 메모리에만 있고, 프로그램 창을 닫으면 사라집니다.</p>
+<p>
+  <button type="button" id="btn-view">세션 보기 읽기</button>
+  <button type="button" id="btn-example">예시 이미지 넣기</button>
+  <button type="button" id="btn-roi">ROI 확인 시작</button>
+  <button type="button" id="btn-analyze">분석 시작</button>
+  <button type="button" id="btn-results">결과 읽기</button>
+  <button type="button" id="btn-close">프로그램 종료</button>
+</p>
+<p>
+  <label>TIFF 올리기(여러 장): <input type="file" id="files" multiple accept=".tif,.tiff"></label>
+  <label>폴더 올리기: <input type="file" id="folder" webkitdirectory></label>
+</p>
+<p>
+  <label>POST 주소 <input type="text" id="post-path" value="/api/setup" size="30"></label>
+  <label>본문 JSON <input type="text" id="post-body" value="{&quot;case&quot;: &quot;auto&quot;}" size="50"></label>
+  <button type="button" id="btn-post">보내기</button>
+</p>
+<p>상태: <span id="status">대기</span></p>
+<div id="thumbs"></div>
+<pre id="out"></pre>
+</body>
+</html>

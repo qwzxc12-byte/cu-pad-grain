@@ -1,0 +1,18 @@
+[package]
+name = "pg_report"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+pg_base = { path = "../pg_base" }
+pg_enc = { path = "../pg_enc" }
+pg_xlsx = { path = "../pg_xlsx" }
+pg_compare = { path = "../pg_compare" }
+pg_pipeline = { path = "../pg_pipeline" }
+
+[dev-dependencies]
+pg_codec = { path = "../pg_codec" }
+
+[lints]
+workspace = true
