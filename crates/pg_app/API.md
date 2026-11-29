@@ -63,6 +63,12 @@ pg_httpd가 거절한 요청(토큰·Host·Origin)은 403 `{"error": "문장"}`�
 | `/api/report.html?tz=` / `/api/report.xlsx?tz=` | 보고서 파일(`Content-Disposition: attachment`, `X-File-Name`). `results` 단계에서 분석이 끝난 뒤. `tz`는 UTC보다 앞선 분(한국 540) |
 | `/api/report/data?max=&tz=` | 보고서 자료 JSON(pg_report `ReportInput`, 개발·시험용) |
 
+분석이 완료된 이미지의 `/api/image`는 `kind=contrast`(대비 보정), `edges`(Canny 후보),
+`seeds`(거리 지도와 빨간 씨앗), `watershed`(초기 영역 번호별 색)도 받는다. 현재 이미지의 분석 캐시에 있는
+긴 변 최대 640화소 미리보기를 PNG로 반환한다. `X-Image-Scale`은 원본 기준이다.
+`/api/results`의 이미지별 `process`에는 `seeds`, `before_merge`, `final_regions` 개수가 들어간다.
+해당 입력으로 완료된 단계 그림이 없으면 `process`는 null이고 그림 요청은 `not_ready`다.
+
 ## 4. 세션 보기 `GET /api/view`
 
 모든 단계에 공통으로 있는 키: `stage`, `stage_label`, `steps`, `program_version`, `memory_notice`, `image_count`,

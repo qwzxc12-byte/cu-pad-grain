@@ -560,9 +560,7 @@ impl Session {
             flags: Vec::new(),
             exclusion,
             voids: None,
-            cache: Some(pg_pipeline::StageCache::new(
-                pg_pipeline::CachePolicy::default(),
-            )),
+            cache: Some(pg_pipeline::StageCache::for_results_view()),
             analysis: AnalysisSlot::None,
             edits: Vec::new(),
         };

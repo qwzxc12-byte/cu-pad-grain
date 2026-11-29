@@ -57,6 +57,8 @@ pub mod manual;
 pub mod measure;
 pub mod noise;
 pub mod pipeline;
+mod previews;
+pub use previews::{PreviewKind, ProcessPreviews};
 pub mod regions;
 pub mod rle;
 pub mod settings;

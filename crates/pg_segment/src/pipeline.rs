@@ -301,7 +301,25 @@ pub fn segment_grains(
     region: &Mask,
     params: &SegmentParams,
 ) -> Result<SegmentOutput, SegmentError> {
-    segment_impl(intensity, edges, region, None, params)
+    segment_impl(intensity, edges, region, None, params, None)
+}
+
+/// 측정에 사용한 중간 버퍼가 살아 있는 동안 읽기만 하는 관찰자.
+pub trait BasinObserver {
+    fn distance(&mut self, squared: &Image<u32>, max_squared: u32);
+    fn mark_seed(&mut self, x: usize, y: usize);
+    fn watershed(&mut self, labels: &Labels);
+}
+
+/// 전체 ROI 분할과 같은 경로에서 중간 그림도 얻는다.
+pub fn segment_grains_observed(
+    intensity: &Gray8,
+    edges: &Mask,
+    region: &Mask,
+    params: &SegmentParams,
+    observer: &mut dyn BasinObserver,
+) -> Result<SegmentOutput, SegmentError> {
+    segment_impl(intensity, edges, region, None, params, Some(observer))
 }
 
 /// [`segment_grains`]와 같되, 분석 영역을 구역(`zones`)으로 나눠 구역 사이의 선을 "경계 후보"로 넣는다.
@@ -329,7 +347,7 @@ pub fn segment_grains_zoned(
     zones: &Image<u8>,
     params: &SegmentParams,
 ) -> Result<SegmentOutput, SegmentError> {
-    segment_impl(intensity, edges, region, Some(zones), params)
+    segment_impl(intensity, edges, region, Some(zones), params, None)
 }
 
 /// 1~4단계의 결과(구역 하나).
@@ -347,6 +365,7 @@ fn segment_impl(
     region: &Mask,
     zones: Option<&Image<u8>>,
     params: &SegmentParams,
+    observer: Option<&mut dyn BasinObserver>,
 ) -> Result<SegmentOutput, SegmentError> {
     params.validate()?;
     let n = check_image(intensity, "밝기 영상")?;
@@ -383,7 +402,7 @@ fn segment_impl(
     let mut stats = SegmentStats::default();
     match zones {
         None => {
-            let b = basins_of(&edge_in, region, intensity, params)?;
+            let b = basins_of(&edge_in, region, intensity, params, observer)?;
             stats.seeds = b.seeds;
             stats.enclosed_pieces = b.enclosed;
             stats.orphan_pieces = b.orphans;
@@ -427,7 +446,7 @@ fn segment_impl(
                         .map(|(&e, &m)| u8::from(e != 0 && m != 0))
                         .collect(),
                 };
-                let b = basins_of(&part_edges, &part, intensity, params)?;
+                let b = basins_of(&part_edges, &part, intensity, params, None)?;
                 for (dst, &src) in labels.data.iter_mut().zip(&b.labels.data) {
                     if src != 0 {
                         *dst = n_labels + src;
@@ -501,6 +520,7 @@ fn basins_of(
     region: &Mask,
     intensity: &Gray8,
     params: &SegmentParams,
+    mut observer: Option<&mut dyn BasinObserver>,
 ) -> Result<Basins, SegmentError> {
     let (w, h) = (region.w, region.h);
 
@@ -556,8 +576,17 @@ fn basins_of(
             HeightOrder::from_f32(&dist.data, &interior.data, &pad)
         }
     };
+    if let Some(view) = observer.as_deref_mut() {
+        view.distance(&sq, max_sq.unwrap_or(0));
+    }
     drop(sq);
     let found = seeds_core(&order, &pad, params.seed_h, conn);
+    if let Some(view) = observer.as_deref_mut() {
+        for &(index, _) in &found {
+            let (x, y) = pad.xy(index as usize);
+            view.mark_seed(x, y);
+        }
+    }
     let init: Vec<(u32, u32)> = found
         .iter()
         .enumerate()
@@ -572,6 +601,9 @@ fn basins_of(
         data: pad.unpad(&padded),
     };
     drop(padded);
+    if let Some(view) = observer {
+        view.watershed(&basins);
+    }
     let mut n_labels = n_seeds;
 
     // 3-1. 팽창한 경계에 속이 모두 덮인 닫힌 조각에 새 번호.

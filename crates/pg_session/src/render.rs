@@ -8,6 +8,7 @@ use pg_enc::jpeg::encode_gray_jpeg;
 use pg_enc::png::{PngOptions, encode_gray8, encode_indexed, encode_rgb8};
 use pg_img::ops::resize_box;
 use pg_img::{Gray8, Mask};
+use pg_pipeline::{PreviewKind, ProcessPreviews};
 
 use crate::error::{SessionError, SessionResult};
 
@@ -125,6 +126,46 @@ pub fn shrink_any(mask: &Mask, factor: usize) -> Mask {
         h: oh,
         data: out,
     }
+}
+
+/// 중간 그림의 값에 맞는 팔레트를 적용하고, 축소 비율은 원본 기준으로 돌려준다.
+pub(crate) fn preview_picture(p: &ProcessPreviews, kind: PreviewKind, max_side: usize) -> SessionResult<Picture> {
+    let src = p.image(kind);
+    let step = factor_for(src.w, src.h, max_side);
+    let width = src.w.div_ceil(step);
+    let height = src.h.div_ceil(step);
+    let sampled;
+    let pixels = if step == 1 {
+        &src.data[..]
+    } else {
+        let mut data = Vec::with_capacity(width * height);
+        for y in (0..src.h).step_by(step) {
+            for x in (0..src.w).step_by(step) {
+                let right = (x + step).min(src.w);
+                let bottom = (y + step).min(src.h);
+                let pixel = match kind {
+                    PreviewKind::Seeds | PreviewKind::Edges => (y..bottom)
+                        .flat_map(|row| &src.data[row * src.w + x..row * src.w + right])
+                        .copied().max().unwrap_or(0),
+                    _ => src.data[((y + bottom) / 2) * src.w + (x + right) / 2],
+                };
+                data.push(pixel);
+            }
+        }
+        sampled = data;
+        &sampled[..]
+    };
+    let (w, h) = dims(width, height)?;
+    let palette: Vec<_> = (0..=255u8).map(|i| match kind {
+        PreviewKind::Seeds if i == 255 => [255, 45, 45],
+        PreviewKind::Watershed if i != 0 => {
+            let v = u32::from(i).wrapping_mul(0x9e37_79b9);
+            [65 + ((v >> 24) % 185) as u8, 65 + ((v >> 12) % 185) as u8, 65 + (v % 185) as u8]
+        }
+        _ => [i, i, i],
+    }).collect();
+    let bytes = encode_indexed(w, h, pixels, &palette, &[], &png_opts()).map_err(enc_err)?;
+    Ok(Picture { bytes, mime: "image/png", width, height, scale: step * p.scale })
 }
 
 /// 경계 겹쳐 그리기용 투명 PNG(색인 색 2개: 투명, 노랑).

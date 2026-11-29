@@ -1,0 +1,101 @@
+import { h, clear } from "../../lib/dom.js";
+import { createImageCache } from "../shared/images.js";
+
+const steps = [
+    ["입력 영상", ["base"]],
+    ["잡음 제거 후 대비 보정", ["contrast"]],
+    ["경계 후보 · Canny", ["edges"]],
+    ["거리 지도와 씨앗 (빨간 점)", ["seeds"]],
+    ["초기 영역 · Watershed (색은 영역 구분)", ["watershed"]],
+    ["최종 결정립 경계", ["base", "boundaries"]]
+];
+
+export function resultFigures(ctx, im, result) {
+    const { api, ui } = ctx;
+    const cache = createImageCache(api);
+    let active = true;
+    const get = (kind) => cache.get(kind, im.ref, kind, 1600);
+    const rawHost = h("div");
+    const overlayHost = h("div");
+    const options = { height: "short", sourceWidth: im.width, sourceHeight: im.height };
+    const raw = ui.createViewer(rawHost, { ...options, label: im.file_name + " 원본", legend: false });
+    const overlay = ui.createViewer(overlayHost, { ...options, label: im.file_name + " 분석 결과", legend: true });
+    const roi = im.shape || {};
+    const caption = roi.roi_edited ? "분석 결과 · 수정한 ROI" : "분석 결과 · 자동 ROI";
+    const status = h("p", { role: "status", class: "ui-muted", text: "그림을 불러오는 중입니다…" });
+    const el = h("div", { class: "res-figures" },
+        h("div", { class: "res-pair" },
+            h("figure", {}, h("figcaption", { text: "입력 원본" }), rawHost),
+            h("figure", {}, h("figcaption", { text: caption }), overlayHost)), status);
+
+    async function compare() {
+        try {
+            const base = await get("base");
+            if (!active) return;
+            if (!base) throw new Error("원본을 읽지 못했습니다.");
+            await Promise.all([raw.setBase(base), overlay.setBase(base)]);
+            if (!active) return;
+            const layers = [["boundaries", "결정립 경계", "boundary"]];
+            if (result.bond?.voids?.length) layers.push(["voids", "void", "other"]);
+            for (const [kind, label, type] of layers) {
+                const url = await get(kind);
+                if (!active) return;
+                if (!url) throw new Error(label + " 그림을 읽지 못했습니다.");
+                await overlay.addLayer(kind, { src: url, label, kind: type, halo: kind === "boundaries" });
+                if (!active) return;
+            }
+            if (roi.roi && roi.roi.length >= 3) {
+                overlay.setOutline({ points: roi.roi.map(([x, y]) => ({ x, y })), cuts: roi.cut_edges, editable: false, label: roi.roi_edited ? "수정한 ROI" : "자동 ROI" });
+            }
+            if (im.analysis === "joint" && roi.bond) {
+                overlay.setBond({ y0: roi.bond.y0, slope: roi.bond.slope, state: roi.bond.source || roi.bond.state, editable: false });
+            }
+            overlay.fitAll();
+            status.hidden = true;
+        } catch (err) {
+            if (active) status.textContent = err.message + " 이미지 줄을 다시 눌러 주세요.";
+        }
+    }
+
+    if (result.process) {
+        const grid = h("div", { class: "res-stage-grid" });
+        const counts = result.process;
+        const details = h("details", { class: "res-process" },
+            h("summary", { text: "결정립 분할 과정 보기" }),
+            h("p", { text: "씨앗 " + counts.seeds.toLocaleString() + "개 · 병합 전 " + counts.before_merge.toLocaleString() + "개 → 최종 " + counts.final_regions.toLocaleString() + "개 영역" }),
+            grid);
+        let loaded = false;
+        details.addEventListener("toggle", async () => {
+            if (!details.open || loaded || !active) return;
+            loaded = true;
+            clear(grid);
+            const panels = steps.map(([name]) => {
+                const frame = h("div", { class: "res-stage-frame", style: { aspectRatio: im.width + " / " + im.height } });
+                grid.appendChild(h("figure", {}, h("figcaption", { text: name }), frame));
+                return frame;
+            });
+            const results = await Promise.all(steps.map(async ([name, kinds], i) => {
+                const urls = await Promise.all(kinds.map(get));
+                if (!active) return false;
+                if (urls.some((url) => !url)) {
+                    panels[i].textContent = "그림을 읽지 못했습니다. 접었다가 다시 열어 주세요.";
+                    return false;
+                }
+                urls.forEach((src, j) => panels[i].appendChild(h("img", { src, alt: j ? "" : name })));
+                return true;
+            }));
+            loaded = results.every(Boolean);
+        });
+        el.appendChild(details);
+    }
+    compare();
+    return {
+        el,
+        destroy() {
+            active = false;
+            raw.destroy();
+            overlay.destroy();
+            cache.release();
+        }
+    };
+}

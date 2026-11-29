@@ -419,6 +419,15 @@ fn image_result_json(s: &Session, e: &ImageEntry) -> Value {
             .build()
     });
     let state = s.analysis_state_json(e);
+    let process = a.and_then(|a| {
+        e.cache.as_ref()?.previews_for(a)?;
+        let stats = &a.segment_stats;
+        Some(Obj::new()
+            .put("seeds", stats.seeds)
+            .put("before_merge", stats.seeds + stats.enclosed_pieces + stats.orphan_pieces)
+            .put("final_regions", a.n_regions)
+            .build())
+    });
     let unchecked: Vec<&str> = e
         .flags
         .iter()
@@ -441,6 +450,7 @@ fn image_result_json(s: &Session, e: &ImageEntry) -> Value {
         .put("excluded", s.excluded_json(e))
         .put("state", state)
         .put("unchecked", unchecked)
+        .put("process", process)
         .put("parts", Value::Arr(parts))
         .put("bond", bond)
         .put("cut_edges", e.cut_edges.len())

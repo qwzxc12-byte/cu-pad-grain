@@ -43,7 +43,8 @@ use pg_edge::{canny, clahe};
 use pg_filter::{nl_means, reduce_vertical_stripes};
 use pg_img::{Gray8, Labels, Mask};
 use pg_measure::{BondLine, Scale};
-use pg_segment::{SegmentStats, boundary_mask, segment_grains};
+use pg_segment::{SegmentStats, boundary_mask, segment_grains, segment_grains_observed};
+use crate::ProcessPreviews;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -203,6 +204,7 @@ impl CachePolicy {
 /// 영역 나누기 결과(압축 보관).
 #[derive(Debug, Clone)]
 struct SegCached {
+    previews: Option<ProcessPreviews>,
     labels: RleImage,
     boundaries: RleImage,
     n_regions: u32,
@@ -215,6 +217,7 @@ struct SegCached {
 /// 단계마다 가장 최근 결과 하나만 보관한다(열쇠가 바뀌면 덮어쓴다).
 #[derive(Debug, Clone, Default)]
 pub struct StageCache {
+    capture_previews: bool,
     policy: CachePolicy,
     destriped: Option<(String, Gray8)>,
     denoised: Option<(String, Gray8)>,
@@ -226,6 +229,19 @@ pub struct StageCache {
 }
 
 impl StageCache {
+    /// 화면에서 분석한 이미지의 중간 상태를 다음 분할 때까지 보관한다.
+    pub fn for_results_view() -> Self {
+        Self { capture_previews: true, ..Self::default() }
+    }
+
+    pub fn previews_for(&self, analysis: &ImageAnalysis) -> Option<&ProcessPreviews> {
+        let (key, seg) = self.segmented.as_ref()?;
+        if key != &analysis.stage(Stage::Segment)?.fingerprint {
+            return None;
+        }
+        seg.previews.as_ref()
+    }
+
     /// 빈 캐시.
     pub fn new(policy: CachePolicy) -> StageCache {
         StageCache {
@@ -273,6 +289,7 @@ impl StageCache {
             + self.edges.as_ref().map_or(0, |(_, r)| r.approx_bytes())
             + self.segmented.as_ref().map_or(0, |(_, s)| {
                 s.labels.approx_bytes() + s.boundaries.approx_bytes()
+                    + s.previews.as_ref().map_or(0, ProcessPreviews::bytes)
             })
             + self.measured.as_ref().map_or(0, |(_, m)| {
                 m.cut_labels.as_ref().map_or(0, RleImage::approx_bytes)
@@ -690,7 +707,7 @@ pub fn analyze(
     let hit = |slot: Option<&String>, key: &String| slot.is_some_and(|k| k == key);
     let need6 = !hit(cache.measured.as_ref().map(|(k, _)| k), k6);
     let need5 = !hit(cache.segmented.as_ref().map(|(k, _)| k), k5);
-    let need4 = need5 && !hit(cache.edges.as_ref().map(|(k, _)| k), k4);
+    let need4 = need5 && (cache.capture_previews || !hit(cache.edges.as_ref().map(|(k, _)| k), k4));
     let need3 = need4 && !hit(cache.contrast.as_ref().map(|(k, _)| k), k3);
     let have2 = hit(cache.denoised.as_ref().map(|(k, _)| k), k2);
     // S2 결과는 S3(대비 보정)과 S5(영역 나누기의 밝기 영상)가 쓴다.
@@ -813,6 +830,7 @@ pub fn analyze(
 
     // ---- S4 ----
     let mut edges_local: Option<Mask> = None;
+    let mut previews = None;
     if need4 {
         rep.check_cancel()?;
         let t = Instant::now();
@@ -829,6 +847,9 @@ pub fn analyze(
             }
         };
         let out = canny(src, thresholds.0, thresholds.1, settings.canny_l2)?;
+        if cache.capture_previews {
+            previews = Some(ProcessPreviews::capture(src, &out));
+        }
         bump(&mut cache.runs, Stage::Edges);
         if cache.policy.keep_edges {
             let r = RleImage::from_mask(&out).ok_or(PipelineError::CacheCorrupt {
@@ -870,12 +891,16 @@ pub fn analyze(
         // 분석 영역 전체를 이온 영상만으로 한 번 나눈다. 접합 쌍이어도 접합선은 씨앗·번호·합치기에 쓰지 않는다
         // (Kumar 2026 §2.3: grain은 이온 영상에서, 접합선은 측정에만). 접합선은 S6에서 위·아래 자르기와
         // BIF·GPD에만 쓴다. 그래서 접합선만 옮기면 grain 지도는 그대로다.
-        let seg = segment_grains(intensity, edges, &input.regions.full, &seg_params)?;
+        let seg = match previews.as_mut() {
+            Some(view) => segment_grains_observed(intensity, edges, &input.regions.full, &seg_params, view)?,
+            None => segment_grains(intensity, edges, &input.regions.full, &seg_params)?,
+        };
         let bmask = boundary_mask(&seg.labels, false)?;
         let corrupt = PipelineError::CacheCorrupt {
             stage: "영역 나누기",
         };
         let cached = SegCached {
+            previews,
             labels: RleImage::from_labels(&seg.labels).ok_or(corrupt.clone())?,
             boundaries: RleImage::from_mask(&bmask).ok_or(corrupt)?,
             n_regions: seg.n_regions,

@@ -16,7 +16,7 @@ use pg_img::geom::{LineY, Polygon};
 use pg_input::Case;
 use pg_pad::{BondVoidDetection, BondVoidParams};
 use pg_pipeline::{
-    AnalysisInput, BondLine, CachePolicy, ImageAnalysis, RunOptions, Settings, Stage as PStage,
+    AnalysisInput, BondLine, ImageAnalysis, RunOptions, Settings, Stage as PStage,
     StageCache, StageReport,
 };
 
@@ -177,7 +177,7 @@ impl Job {
                         cancelled: false,
                     },
                     Err(_) => Outcome::Analyzed {
-                        cache: Box::new(StageCache::new(CachePolicy::default())),
+                        cache: Box::new(StageCache::for_results_view()),
                         result: Err("분석 중 프로그램 내부 오류가 났습니다. ROI를 다시 그리거나 이 이미지를 빼 주세요.".to_string()),
                         cancelled: false,
                     },

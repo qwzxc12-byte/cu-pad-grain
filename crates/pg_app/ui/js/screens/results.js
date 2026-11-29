@@ -5,7 +5,7 @@
 
 import { h, clear } from "../lib/dom.js";
 import { errorText } from "../lib/api.js";
-import { loadImage } from "./shared/images.js";
+import { resultFigures } from "./results/figures.js";
 
 export const title = "3 결과";
 export const help = [
@@ -22,7 +22,7 @@ export const help = [
             "BIF·GPD·void 수·IVL은 joint void + 결정 size 분석에서만 나옵니다. 접합선이 없는 이미지는 결정 size(전체)만 나옵니다.",
             "계면 void: 접합선에 닿은 확정 void 수입니다(IVL에 듭니다). 주변 pore: 접합선 둘레에서 찾았지만 접합선에서 떨어진 확정 void 수입니다(IVL에 들지 않습니다).",
             "IVL: 접합선 길이 가운데 계면 void가 놓인 비율입니다. '잠정'은 void를 다 보지 못한 구간이 있다는 뜻입니다.",
-            "이미지 줄을 누르면 오른쪽에 grain 경계(노란 선)를 겹친 그림이 나옵니다. joint 분석은 그 아래에 void 목록(위치·폭·두께)이 나옵니다."
+            "이미지 줄을 누르면 원본과 분석 결과를 나란히 볼 수 있습니다. [결정립 분할 과정 보기]를 열면 대비 보정부터 최종 경계까지 같은 이미지의 여섯 단계를 비교합니다."
         ]
     }
 ];
@@ -30,7 +30,7 @@ export const help = [
 let S = null;
 
 export async function mount(container, ctx) {
-    S = { ctx, root: container, res: null, loading: false, lastReady: null, selected: null, viewer: null, viewToken: 0 };
+    S = { ctx, root: container, res: null, loading: false, lastReady: null, selected: null, figures: null };
     build();
     ctx.subscribe((v) => onView(v || {}));
     await onView(ctx.store.get() || {});
@@ -40,14 +40,14 @@ export function unmount() {
     if (!S) return;
     // 그림 주소를 놓기 전에 화면에서 먼저 뗀다(뗀 뒤 놓아야 브라우저가 놓은 주소를 다시 읽으려 하지 않는다).
     S.root.remove();
-    if (S.viewer) S.viewer.destroy();
+    releaseFigures();
     S = null;
 }
 
 function build() {
     const { ui } = S.ctx;
     S.reportBtn = ui.button("보고서 만들기", () => S.ctx.go("report"), { kind: "primary", size: "big", icon: "arrowRight" });
-    S.head = ui.screenHeader({ title: "3 결과", lead: "조건별 grain size입니다. 이미지 줄을 누르면 grain 경계를 볼 수 있습니다.", actions: [S.reportBtn] });
+    S.head = ui.screenHeader({ title: "3 결과", lead: "이미지별 결과에서 원본과 검출 결과를 비교하고 결정립 분할 과정을 볼 수 있습니다.", actions: [S.reportBtn] });
     S.body = h("div", { class: "res-body" });
     S.root.append(S.head, S.body);
 }
@@ -99,6 +99,7 @@ function paintWaiting(v, r) {
     const done = p.total ? p.done : (r && r.done) || 0;
     let box = S.body.querySelector(".res-wait");
     if (!box) {
+        releaseFigures();
         clear(S.body);
         S.waitBar = ui.progressBar({ label: "분석 진행", max: Math.max(1, total) });
         box = h("div", { class: "res-wait" }, h("p", { class: "res-wait-title", text: "분석하고 있습니다" }), S.waitBar.el,
@@ -388,41 +389,41 @@ function outText(im) {
 }
 
 // ── 그림 ──
-async function select(ref) {
+function releaseFigures() {
+    if (S.figures) S.figures.destroy();
+    S.figures = null;
+}
+
+function select(ref) {
     if (!S) return;
+    const im = (S.ctx.store.get().images || []).find((x) => x.ref === ref);
+    const result = S.res.images.find((x) => x.ref === ref);
+    if (!im || !result || result.state.state !== "done") return;
     S.selected = ref;
-    for (const [k, rows] of S.rowsByRef) for (const tr of rows) tr.classList.toggle("is-selected", k === ref);
-    const { ui, api, store } = S.ctx;
-    const v = store.get() || {};
-    const im = (Array.isArray(v.images) ? v.images : []).find((x) => x.ref === ref) || {};
-    const r = (S.res.images || []).find((x) => x.ref === ref) || {};
-    const my = ++S.viewToken;
-    clear(S.viewHost);
-    if (S.viewer) { S.viewer.destroy(); S.viewer = null; }
-    S.viewHost.appendChild(h("p", { class: "res-view-title" }, h("strong", { text: r.file_name || im.file_name || "" }), h("span", { class: "ui-muted", text: "  " + (r.condition_name || "") })));
-    const host = h("div");
-    S.viewHost.appendChild(host);
-    if (r.bond) S.viewHost.appendChild(voidTable(r.bond));
-    const viewer = ui.createViewer(host, { label: (r.file_name || "") + " grain 경계", height: "short", sourceWidth: im.width, sourceHeight: im.height });
-    S.viewer = viewer;
-    try {
-        const base = await loadImage(api, ref, "base", 1600);
-        if (!S || my !== S.viewToken) return;
-        await viewer.setBase(base.blob, { ratio: base.ratio });
-        const b = await loadImage(api, ref, "boundaries", 1600);
-        if (!S || my !== S.viewToken) return;
-        await viewer.addLayer("boundaries", { src: b.blob, label: "grain 경계", kind: "boundary" });
-        const sh = im.shape || {};
-        if (Array.isArray(sh.roi) && sh.roi.length >= 3) viewer.setOutline({ points: sh.roi.map((p) => ({ x: p[0], y: p[1] })), cuts: sh.cut_edges, editable: false, label: "ROI" });
-        if (im.analysis === "joint" && sh.bond) viewer.setBond({ y0: sh.bond.y0, slope: sh.bond.slope, state: sh.bond.source || sh.bond.state, editable: false });
-        if (r.bond && Array.isArray(r.bond.voids) && r.bond.voids.length) {
-            const vb = await loadImage(api, ref, "voids", 1600);
-            if (!S || my !== S.viewToken) return;
-            await viewer.addLayer("voids", { src: vb.blob, label: "void", kind: "other", halo: false });
-        }
-    } catch (err) {
-        if (S && my === S.viewToken) ui.toast.error(err);
+    for (const [key, rows] of S.rowsByRef) {
+        for (const tr of rows) tr.classList.toggle("is-selected", key === ref);
     }
+    releaseFigures();
+    clear(S.viewHost);
+    const figure = resultFigures(S.ctx, im, result);
+    S.figures = figure;
+    const metrics = h("dl", { class: "res-selected-metrics" });
+    const metric = (label, text) => metrics.appendChild(h("div", {}, h("dt", { text: label }), h("dd", { text })));
+    for (const p of result.parts) {
+        metric(p.label + " 평균 절편 (nm)", val(p.intercept));
+        metric(p.label + " 평균 ECD (nm)", val(p.ecd));
+    }
+    if (result.bond) {
+        const b = result.bond;
+        const provisional = b.provisional || (result.line && result.line.pending) ? " · 잠정" : "";
+        metric("BIF (%)", val(b.bif) + provisional);
+        metric("GPD", val(b.gpd) + provisional);
+        metric("IVL (%)", ivlText(b));
+        metric("접합선", lineName(result));
+    }
+    S.viewHost.append(h("h3", { class: "res-view-title", text: result.file_name + " · " + result.condition_name }), metrics, figure.el);
+    if (result.bond) S.viewHost.appendChild(voidTable(result.bond));
+    else if (result.bond_note) S.viewHost.appendChild(h("p", { class: "ui-muted", text: result.bond_note }));
 }
 
 // void 목록(이미지 하나): 위치·폭·두께. 의심 void는 표시한다.

@@ -9,7 +9,8 @@ use pg_input::Case;
 use crate::error::{SessionError, SessionResult};
 use crate::image::{AnalysisSlot, ImageEntry};
 use crate::model::{Analysis, Stage, specimen_label};
-use crate::render::{Format, Picture, gray_picture, overlay_picture, void_picture};
+use crate::render::{Format, Picture, gray_picture, overlay_picture, preview_picture, void_picture};
+use pg_pipeline::PreviewKind;
 use crate::session::Session;
 
 /// 화면에 늘 보이는 안내.
@@ -26,6 +27,7 @@ pub enum PictureKind {
     Boundaries,
     /// void 겹쳐 그리기용 투명 PNG(분석 2, void를 찾은 뒤).
     Voids,
+    Process(PreviewKind),
 }
 
 impl PictureKind {
@@ -36,8 +38,12 @@ impl PictureKind {
             "thumb" => Ok(PictureKind::Thumb),
             "boundaries" => Ok(PictureKind::Boundaries),
             "voids" => Ok(PictureKind::Voids),
+            "contrast" => Ok(Self::Process(PreviewKind::Contrast)),
+            "edges" => Ok(Self::Process(PreviewKind::Edges)),
+            "seeds" => Ok(Self::Process(PreviewKind::Seeds)),
+            "watershed" => Ok(Self::Process(PreviewKind::Watershed)),
             _ => Err(SessionError::bad_request(
-                "그림 종류(kind)는 base, thumb, boundaries, voids 가운데 하나여야 합니다.",
+                "지원하지 않는 그림 종류(kind)입니다.",
             )),
         }
     }
@@ -532,6 +538,12 @@ impl Session {
         match kind {
             PictureKind::Base => gray_picture(&e.gray, max_side, format),
             PictureKind::Thumb => gray_picture(&e.gray, max_side.min(256), format),
+            PictureKind::Process(kind) => {
+                let p = self.current_analysis(e)
+                    .and_then(|a| e.cache.as_ref()?.previews_for(a))
+                    .ok_or_else(|| SessionError::not_ready("현재 분석의 단계 그림이 없습니다."))?;
+                preview_picture(p, kind, max_side)
+            }
             PictureKind::Boundaries => match self.current_analysis(e) {
                 Some(a) => overlay_picture(&a.boundary_mask(), max_side),
                 None => Err(SessionError::not_ready(
