@@ -536,10 +536,16 @@ pub(crate) fn report_input(s: &Session, max_side: usize, tz: Option<i32>) -> Ses
     let case_settings: Vec<Value> = cases
         .into_iter()
         .map(|c| {
+            let settings = s.settings(c);
+            let label = if settings.edge_sensitivity == pg_pipeline::Settings::default().edge_sensitivity {
+                "기본 설정".to_string()
+            } else {
+                format!("Canny 민감도 {}", settings.edge_sensitivity)
+            };
             Obj::new()
                 .put("case", c.id())
-                .put("settings", s.settings(c).to_json())
-                .put("version_label", "기본 설정")
+                .put("settings", settings.to_json())
+                .put("version_label", label)
                 .put("accepted", Value::Null)
                 .build()
         })

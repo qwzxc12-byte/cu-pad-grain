@@ -696,6 +696,7 @@ pub(crate) fn results_view(s: &Session) -> SessionResult<Value> {
     let ready = s.is_idle();
     let mut o = Obj::new()
         .put("ready", ready)
+        .put("edge_sensitivity", s.sensitivity_json())
         .put("title", s.report_title());
     if !ready {
         let (done, total, _) = s.progress_parts();

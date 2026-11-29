@@ -391,6 +391,19 @@ impl Session {
             .build()
     }
 
+    pub(crate) fn sensitivity_json(&self) -> Value {
+        let mut cases = Obj::new();
+        for case in [Case::Case1, Case::Case2] {
+            if self.images.values().any(|e| e.analyzable() && e.case() == Some(case)) {
+                cases.set(case.id(), self.settings(case).edge_sensitivity);
+            }
+        }
+        Obj::new()
+            .put("default", pg_pipeline::Settings::default().edge_sensitivity)
+            .put("cases", cases.build())
+            .build()
+    }
+
     /// 지금 단계의 세션 보기.
     pub fn view(&self) -> Value {
         let mut v = self.base_view();
@@ -454,6 +467,7 @@ impl Session {
                 );
             }
             Stage::Roi | Stage::Results => {
+                v.set("edge_sensitivity", self.sensitivity_json());
                 // 확인이 필요한 이미지를 맨 앞에, 뺀 이미지를 맨 뒤에.
                 let mut list = self.sorted_images();
                 list.sort_by_key(|e| {

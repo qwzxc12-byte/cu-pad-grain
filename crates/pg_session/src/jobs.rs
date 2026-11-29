@@ -223,13 +223,16 @@ fn key_of(
 
 impl Session {
     /// 모든 CASE에서 Watershed 영역을 유지한 라벨로 경계를 그리고 측정한다.
-    pub fn settings(&self, _case: Case) -> Settings {
+    pub fn settings(&self, case: Case) -> Settings {
+        let defaults = Settings::default();
         Settings {
+            edge_sensitivity: self.edge_sensitivity.get(&case)
+                .map_or(defaults.edge_sensitivity, |&v| f64::from(v)),
             restore_enclosed_pieces: false,
             merge_weak: false,
             min_grain_area_px: 0,
             min_grain_area_pct: 0.0,
-            ..Settings::default()
+            ..defaults
         }
     }
 

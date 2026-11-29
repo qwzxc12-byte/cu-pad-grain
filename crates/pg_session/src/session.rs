@@ -74,6 +74,7 @@ pub struct Session {
     pub(crate) pad_params: PadParams,
     pub(crate) roi_params: CuRoiParams,
 
+    pub(crate) edge_sensitivity: BTreeMap<Case, u8>,
     pub(crate) stage: Stage,
     pub(crate) images: BTreeMap<String, ImageEntry>,
     pub(crate) conditions: Vec<Condition>,
@@ -148,6 +149,7 @@ impl Session {
             limits: cfg.limits,
             pad_params: cfg.pad_params,
             roi_params: cfg.roi_params,
+            edge_sensitivity: BTreeMap::new(),
             stage: Stage::Collect,
             images: BTreeMap::new(),
             conditions: Vec::new(),
@@ -603,6 +605,7 @@ impl Session {
         self.require_stage(&[Stage::Collect], "이미지 지우기")?;
         self.images.clear();
         self.conditions.clear();
+        self.edge_sensitivity.clear();
         self.example_loaded = false;
         Ok(())
     }
@@ -1007,6 +1010,23 @@ impl Session {
     // ------------------------------------------------------------------
     // 2 ROI 확인: 고치기·빼기
     // ------------------------------------------------------------------
+
+    /// 같은 CASE에만 민감도를 적용한다. 결과 단계에서는 새 설정 지문의 분석 작업이 자동으로 대기열에 들어간다.
+    pub fn set_edge_sensitivity(&mut self, case: Case, value: f64) -> SessionResult<()> {
+        self.require_stage(&[Stage::Roi, Stage::Results], "경계 민감도 변경")?;
+        if !(0.0..=100.0).contains(&value) || value.fract() != 0.0 {
+            return Err(SessionError::bad_request("경계 민감도는 0~100 사이의 정수로 넣어 주세요."));
+        }
+        if !self.images.values().any(|e| e.analyzable() && e.case() == Some(case)) {
+            return Err(SessionError::not_ready("이 CASE에 분석할 이미지가 없습니다."));
+        }
+        if self.settings(case).edge_sensitivity != value {
+            self.edge_sensitivity.insert(case, value as u8);
+            self.cancel_stale();
+            self.recompute_flags();
+        }
+        Ok(())
+    }
 
     fn editable(&self, id: &str) -> SessionResult<()> {
         self.require_stage(&[Stage::Roi], "ROI·접합선 고치기")?;

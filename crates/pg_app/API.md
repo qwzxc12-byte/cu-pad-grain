@@ -216,7 +216,9 @@ PNG 미리보기는 긴 변 기준 최대 640화소이며, Watershed 색상 지�
 
 ## 5. 결과 `GET /api/results`
 
-분석이 끝나지 않았으면 `{ready: false, title, done, total}`만 준다. 끝나면:
+ROI·결과 단계의 세션 보기와 결과 응답에는 `edge_sensitivity`가 있다.
+`default`는 초기 민감도이고 `cases`에는 분석 대상이 있는 CASE의 현재 값이 들어간다(예: `{"case1":75,"case2":40}`).
+분석 중인 결과 응답은 `ready: false`와 제목·진행 수를 준다. 분석이 끝나면 아래 결과를 함께 준다.
 
 - `conditions[]`: **(조건, CASE, 분석)마다 한 줄**이다. 한 조건에 CASE 1과 CASE 2가 섞이면 줄이 나뉘고, 장수·값·`bond`는 그 줄의 이미지(`images[]` ref)만 센다.
   `n_images`(계산에 쓰는 장수), `n_measured`(그 가운데 분석이 끝난 장수), `n_excluded`(뺀 장수), `case_by_user`(CASE를 사용자가 정한 장수),
@@ -372,6 +374,7 @@ PNG 미리보기는 긴 변 기준 최대 640화소이며, Watershed 색상 지�
 | `/api/upload` | 파일 바이트. 머리말 `X-File-Name`(퍼센트 인코딩 파일 이름), `X-Rel-Path`(폴더로 올리면 상대 경로, 예: `조건A/a.tif`) | collect | 이미지 하나 올리기. 응답 `{ok, id, image_count}`(보기 없음). 이미지가 하나도 없을 때 ROI 설정 파일(`roi-settings.txt`)을 다시 읽고, 틀린 줄이 있으면 `bad_request` |
 | `/api/example` | `{}` | collect | 예시 이미지(합성, 조건 2개 × 3장) 넣기. 응답에 `ids` |
 | `/api/images/clear` | `{}` | collect | 올린 이미지 모두 지우기 |
+| `/api/settings/edge-sensitivity` | `{case: "case1"\|"case2", value: 0~100 정수}` | roi·results | 해당 CASE의 Canny 민감도를 바꾼다. 결과 단계에서는 그 CASE의 분석 대상 이미지를 다시 계산한다. 같은 값이면 현재 결과를 사용한다. |
 | `/api/image/remove` | `{ref}` | collect | 이미지 하나 지우기 |
 | `/api/setup` | `{condition?: 조건 id(없으면 모든 조건), case?: "case1"\|"case2"\|"auto", missing_case?: "case1"\|"case2"\|"auto", analysis?: "grain"\|"joint"}` | collect | 시편·분석 고르기. CASE 2는 늘 결정 size로 분석한다. `missing_case`는 장비 정보로 CASE를 알 수 없는 이미지에만 쓴다(조건의 `case`를 고르지 않았을 때) |
 | `/api/pixel-size` | `{pixel_size_nm: 수 \| null, ref?}` | collect | `ref`가 없으면 장비 정보에 픽셀 크기가 없는 이미지 모두에 같은 값(0.001~1000000 nm/px. 따로 넣은 이미지는 그대로). `ref`를 주면 그 이미지에만(장비 정보에 있으면 `bad_request`). 응답에 `changed`(바꾼 장수) |

@@ -505,6 +505,11 @@ impl App {
             let mut s = self.handle.lock();
             match path.as_str() {
                 "/api/images/clear" => s.clear_images()?,
+                "/api/settings/edge-sensitivity" => {
+                    let case = Case::from_id(&req_str(&v, "case")?)
+                        .ok_or_else(|| bad("'case'는 case1 또는 case2여야 합니다."))?;
+                    s.set_edge_sensitivity(case, req_num(&v, "value")?)?;
+                }
                 "/api/image/remove" => s.remove_image(&req_str(&v, "ref")?)?,
                 "/api/setup" => {
                     let cond = opt_str(&v, "condition")?;

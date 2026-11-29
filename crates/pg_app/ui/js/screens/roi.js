@@ -10,6 +10,7 @@ import { icon } from "../lib/icons.js";
 import { errorText } from "../lib/api.js";
 import { createImageCache, loadImage } from "./shared/images.js";
 import { openRoiTune } from "./shared/roi-tune.js";
+import { sensitivityControls } from "./shared/edge-sensitivity.js";
 
 export const title = "2 ROI 확인";
 export const help = [
@@ -56,10 +57,11 @@ export function unmount() {
 function build() {
     const { ui } = S.ctx;
     S.mainBtn = ui.button("분석 시작", () => startAnalysis(), { kind: "primary", size: "big", icon: "arrowRight" });
+    S.sensitivity = sensitivityControls(S.ctx);
     S.head = ui.screenHeader({
         title: "2 ROI 확인",
         lead: "프로그램이 찾은 분석 영역(ROI)입니다. 틀린 이미지만 눌러 고친 뒤 오른쪽 단추를 누르세요.",
-        actions: [S.mainBtn]
+        actions: [S.sensitivity.el, S.mainBtn]
     });
     S.lockBox = h("div");
     S.summary = h("div", { class: "roi-summary" });
@@ -88,6 +90,8 @@ function paint(v) {
     }
     const n = v.next || {};
     S.mainBtn.hidden = !inRoi || !!S.editRef;
+    S.sensitivity.el.hidden = S.mainBtn.hidden;
+    S.sensitivity.update(v);
     S.mainBtn.disabled = n.can === false;
     S.mainBtn.querySelector("span").textContent = n.label || "분석 시작";
     paintSummary(v);
@@ -223,6 +227,7 @@ async function openEdit(ref) {
     const my = ++S.editToken;
     S.gridBox.hidden = true;
     S.mainBtn.hidden = true;
+    S.sensitivity.el.hidden = true;
     S.editBox.hidden = false;
     clear(S.editBox);
 

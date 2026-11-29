@@ -6,6 +6,7 @@
 import { h, clear } from "../lib/dom.js";
 import { errorText } from "../lib/api.js";
 import { resultFigures } from "./results/figures.js";
+import { sensitivityControls } from "./shared/edge-sensitivity.js";
 
 export const title = "3 결과";
 export const help = [
@@ -30,7 +31,7 @@ export const help = [
 let S = null;
 
 export async function mount(container, ctx) {
-    S = { ctx, root: container, res: null, loading: false, lastReady: null, selected: null, figures: null };
+    S = { ctx, root: container, res: null, request: null, settingsKey: null, selected: null, figures: null };
     build();
     ctx.subscribe((v) => onView(v || {}));
     await onView(ctx.store.get() || {});
@@ -40,6 +41,7 @@ export function unmount() {
     if (!S) return;
     // 그림 주소를 놓기 전에 화면에서 먼저 뗀다(뗀 뒤 놓아야 브라우저가 놓은 주소를 다시 읽으려 하지 않는다).
     S.root.remove();
+    S.request?.abort();
     releaseFigures();
     S = null;
 }
@@ -47,7 +49,9 @@ export function unmount() {
 function build() {
     const { ui } = S.ctx;
     S.reportBtn = ui.button("보고서 만들기", () => S.ctx.go("report"), { kind: "primary", size: "big", icon: "arrowRight" });
-    S.head = ui.screenHeader({ title: "3 결과", lead: "이미지별 결과에서 원본과 검출 결과를 비교하고 결정립 분할 과정을 볼 수 있습니다.", actions: [S.reportBtn] });
+    S.reportBtn.disabled = true;
+    S.sensitivity = sensitivityControls(S.ctx);
+    S.head = ui.screenHeader({ title: "3 결과", lead: "이미지별 결과에서 원본과 검출 결과를 비교하고 결정립 분할 과정을 볼 수 있습니다.", actions: [S.sensitivity.el, S.reportBtn] });
     S.body = h("div", { class: "res-body" });
     S.root.append(S.head, S.body);
 }
@@ -56,38 +60,45 @@ async function onView(v) {
     if (!S) return;
     const ready = v.results_ready === true;
     if (v.stage !== "results") return;
-    if (!ready) {
+    S.sensitivity.update(v);
+    const key = JSON.stringify(v.edge_sensitivity?.cases || {});
+    if (!ready || S.settingsKey !== key) {
+        S.settingsKey = key;
+        S.request?.abort();
+        S.request = null;
+        if (S.res) {
+            S.reopenProcess = S.viewHost.querySelector(".res-process")?.open;
+        }
         S.res = null;
-        S.lastReady = false;
         paintWaiting(v);
-        return;
     }
-    if (S.lastReady === true && S.res) return;
-    S.lastReady = true;
-    await load();
+    if (!ready) return;
+    if (!S.res) await load();
 }
 
 async function load() {
-    if (!S || S.loading) return;
-    S.loading = true;
+    if (!S || S.request) return;
+    const state = S;
+    const request = new AbortController();
+    state.request = request;
     try {
-        const r = await S.ctx.api.get("/api/results");
-        if (!S) return;
-        if (r && r.ready) {
+        const r = await state.ctx.api.get("/api/results", { signal: request.signal });
+        if (S !== state || state.request !== request) return;
+        if (r && r.ready && JSON.stringify(r.edge_sensitivity?.cases || {}) === state.settingsKey) {
             S.res = r;
             paint();
         } else {
-            S.lastReady = false;
             paintWaiting(S.ctx.store.get() || {}, r);
+            state.request = null;
+            await state.ctx.store.refresh();
         }
     } catch (err) {
-        if (S) {
-            S.lastReady = null;
+        if (S === state && !request.signal.aborted) {
             clear(S.body);
             S.body.appendChild(S.ctx.ui.notice({ tone: "error", title: "결과를 읽지 못했습니다", body: errorText(err), actions: [S.ctx.ui.button("다시 읽기", () => load())] }));
         }
     } finally {
-        if (S) S.loading = false;
+        if (state.request === request) state.request = null;
     }
 }
 
@@ -136,9 +147,16 @@ function paint() {
     S.imgTable = imageTable(imgs, anyJoint);
     S.body.appendChild(ui.section({ title: "이미지별 결과" },
         h("div", { class: "res-images" }, h("div", { class: "res-images-table" }, S.imgTable), S.viewHost)));
-    const first = imgs.find((im) => im.state && im.state.state === "done") || null;
-    if (first) select(first.ref);
-    else S.viewHost.appendChild(h("p", { class: "ui-muted", text: "볼 수 있는 그림이 없습니다." }));
+    const first = imgs.find((im) => im.ref === S.selected && im.state?.state === "done")
+        || imgs.find((im) => im.state?.state === "done");
+    if (first) {
+        select(first.ref);
+        const process = S.viewHost.querySelector(".res-process");
+        if (S.reopenProcess && process) process.open = true;
+        S.reopenProcess = false;
+    } else {
+        S.viewHost.appendChild(h("p", { class: "ui-muted", text: "볼 수 있는 그림이 없습니다." }));
+    }
 }
 
 function val(x) {
