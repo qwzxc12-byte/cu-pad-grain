@@ -165,7 +165,7 @@ pub(crate) fn preview_picture(p: &ProcessPreviews, kind: PreviewKind, max_side: 
         _ => [i, i, i],
     }).collect();
     let bytes = encode_indexed(w, h, pixels, &palette, &[], &png_opts()).map_err(enc_err)?;
-    Ok(Picture { bytes, mime: "image/png", width, height, scale: step * p.scale })
+    Ok(Picture { bytes, mime: "image/png", width, height, scale: step * p.image_scale(kind) })
 }
 
 /// 경계 겹쳐 그리기용 투명 PNG(색인 색 2개: 투명, 노랑).

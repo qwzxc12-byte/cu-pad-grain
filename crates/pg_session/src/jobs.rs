@@ -222,9 +222,15 @@ fn key_of(
 }
 
 impl Session {
-    /// 분석 설정: 화면에서 바꾸지 않으므로 늘 기본값이다.
+    /// 모든 CASE에서 Watershed 영역을 유지한 라벨로 경계를 그리고 측정한다.
     pub fn settings(&self, _case: Case) -> Settings {
-        Settings::default()
+        Settings {
+            restore_enclosed_pieces: false,
+            merge_weak: false,
+            min_grain_area_px: 0,
+            min_grain_area_pct: 0.0,
+            ..Settings::default()
+        }
     }
 
     /// CASE의 분석 2 이미지들 가운데 가장 큰 가로 화소 크기(최소 다리 폭을 정하는 데 쓴다).

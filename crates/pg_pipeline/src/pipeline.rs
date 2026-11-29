@@ -43,7 +43,7 @@ use pg_edge::{canny, clahe};
 use pg_filter::{nl_means, reduce_vertical_stripes};
 use pg_img::{Gray8, Labels, Mask};
 use pg_measure::{BondLine, Scale};
-use pg_segment::{SegmentStats, boundary_mask, segment_grains, segment_grains_observed};
+use pg_segment::{BasinObserver, SegmentStats, boundary_mask, segment_grains_with_piece_recovery};
 use crate::ProcessPreviews;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -538,6 +538,7 @@ fn compute_keys(
         .child(&full_fp)
         .u64(u64::from(p.edge_dilate))
         .f32(p.seed_h)
+        .bool(s.restore_enclosed_pieces)
         .u64(u64::from(p.min_area_px))
         .bool(p.merge_weak)
         .f32(p.weak_contrast)
@@ -891,10 +892,14 @@ pub fn analyze(
         // 분석 영역 전체를 이온 영상만으로 한 번 나눈다. 접합 쌍이어도 접합선은 씨앗·번호·합치기에 쓰지 않는다
         // (Kumar 2026 §2.3: grain은 이온 영상에서, 접합선은 측정에만). 접합선은 S6에서 위·아래 자르기와
         // BIF·GPD에만 쓴다. 그래서 접합선만 옮기면 grain 지도는 그대로다.
-        let seg = match previews.as_mut() {
-            Some(view) => segment_grains_observed(intensity, edges, &input.regions.full, &seg_params, view)?,
-            None => segment_grains(intensity, edges, &input.regions.full, &seg_params)?,
-        };
+        let seg = segment_grains_with_piece_recovery(
+            intensity,
+            edges,
+            &input.regions.full,
+            &seg_params,
+            settings.restore_enclosed_pieces,
+            previews.as_mut().map(|view| view as &mut dyn BasinObserver),
+        )?;
         let bmask = boundary_mask(&seg.labels, false)?;
         let corrupt = PipelineError::CacheCorrupt {
             stage: "영역 나누기",

@@ -54,7 +54,7 @@ pub use morph::{dilate, erode};
 pub use pipeline::{
     MAX_EDGE_MARGIN, NO_SUPPORT_RATIO, ROUGH_TORTUOSITY, RegionSummary, SegmentOutput,
     SegmentParams, SegmentStats, TWIN_MIN_ASPECT, TWIN_SIDE_MIN_SHARE, segment_grains,
-    segment_grains_zoned, segment_grains_observed, BasinObserver,
+    segment_grains_zoned, segment_grains_observed, segment_grains_with_piece_recovery, BasinObserver,
 };
 pub use rag::{
     EdgeStat, FAR_DEPTH, FAR_MIN_SAMPLES, FAR_SKIP, NEAR_DEPTH, Rag, RegionStat, build_rag,

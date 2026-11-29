@@ -4,6 +4,8 @@ use pg_img::{Gray8, Image, Labels, Mask};
 use pg_segment::BasinObserver;
 
 const MAX_SIDE: usize = 640;
+// 768화소 예시에서 한 화소짜리 Watershed 영역도 최종 경계와 대조할 수 있게 한다.
+const MAX_WATERSHED_SIDE: usize = 768;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreviewKind {
@@ -16,6 +18,7 @@ pub enum PreviewKind {
 #[derive(Debug, Clone)]
 pub struct ProcessPreviews {
     pub scale: usize,
+    watershed_scale: usize,
     contrast: Gray8,
     edges: Gray8,
     seeds: Gray8,
@@ -28,8 +31,17 @@ impl ProcessPreviews {
         let w = contrast.w.div_ceil(scale);
         let h = contrast.h.div_ceil(scale);
         let blank = || Image { w, h, data: vec![0; w * h] };
+        let watershed_scale = contrast.w.max(contrast.h).div_ceil(MAX_WATERSHED_SIDE).max(1);
         let mut views = Self {
-            scale, contrast: blank(), edges: blank(), seeds: blank(), watershed: blank(),
+            scale,
+            watershed_scale,
+            contrast: blank(),
+            edges: blank(),
+            seeds: blank(),
+            watershed: Gray8::new(
+                contrast.w.div_ceil(watershed_scale),
+                contrast.h.div_ceil(watershed_scale),
+            ),
         };
         for oy in 0..h {
             for ox in 0..w {
@@ -62,8 +74,15 @@ impl ProcessPreviews {
         }
     }
 
+    pub fn image_scale(&self, kind: PreviewKind) -> usize {
+        match kind {
+            PreviewKind::Watershed => self.watershed_scale,
+            _ => self.scale,
+        }
+    }
+
     pub(crate) fn bytes(&self) -> usize {
-        self.contrast.data.len() * 4
+        self.contrast.data.len() * 3 + self.watershed.data.len()
     }
 }
 
@@ -96,7 +115,7 @@ impl BasinObserver for ProcessPreviews {
     }
 
     fn watershed(&mut self, labels: &Labels) {
-        sample(labels, &mut self.watershed, self.scale, |id| {
+        sample(labels, &mut self.watershed, self.watershed_scale, |id| {
             if id == 0 { 0 } else { (1 + (id - 1) % 255) as u8 }
         });
     }

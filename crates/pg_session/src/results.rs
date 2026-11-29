@@ -424,6 +424,7 @@ fn image_result_json(s: &Session, e: &ImageEntry) -> Value {
         let stats = &a.segment_stats;
         Some(Obj::new()
             .put("seeds", stats.seeds)
+            .put("unseeded_regions", stats.orphan_pieces)
             .put("before_merge", stats.seeds + stats.enclosed_pieces + stats.orphan_pieces)
             .put("final_regions", a.n_regions)
             .build())

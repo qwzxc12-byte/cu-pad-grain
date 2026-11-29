@@ -6,8 +6,8 @@ const steps = [
     ["잡음 제거 후 대비 보정", ["contrast"]],
     ["경계 후보 · Canny", ["edges"]],
     ["거리 지도와 씨앗 (빨간 점)", ["seeds"]],
-    ["초기 영역 · Watershed (색은 영역 구분)", ["watershed"]],
-    ["최종 결정립 경계", ["base", "boundaries"]]
+    ["Watershed 영역 (색은 영역 구분)", ["watershed"]],
+    ["측정에 사용한 결정립 경계", ["base", "boundaries"]]
 ];
 
 export function resultFigures(ctx, im, result) {
@@ -60,9 +60,12 @@ export function resultFigures(ctx, im, result) {
     if (result.process) {
         const grid = h("div", { class: "res-stage-grid" });
         const counts = result.process;
+        const isolated = counts.unseeded_regions > 0
+            ? " (씨앗이 닿지 않은 고립 영역 " + counts.unseeded_regions.toLocaleString() + "개 포함)"
+            : "";
         const details = h("details", { class: "res-process" },
             h("summary", { text: "결정립 분할 과정 보기" }),
-            h("p", { text: "씨앗 " + counts.seeds.toLocaleString() + "개 · 병합 전 " + counts.before_merge.toLocaleString() + "개 → 최종 " + counts.final_regions.toLocaleString() + "개 영역" }),
+            h("p", { text: "Watershed 씨앗 " + counts.seeds.toLocaleString() + "개 · 최종 측정 영역 " + counts.final_regions.toLocaleString() + "개" + isolated }),
             grid);
         let loaded = false;
         details.addEventListener("toggle", async () => {

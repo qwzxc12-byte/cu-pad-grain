@@ -65,8 +65,10 @@ pg_httpd가 거절한 요청(토큰·Host·Origin)은 403 `{"error": "문장"}`�
 
 분석이 완료된 이미지의 `/api/image`는 `kind=contrast`(대비 보정), `edges`(Canny 후보),
 `seeds`(거리 지도와 빨간 씨앗), `watershed`(초기 영역 번호별 색)도 받는다. 현재 이미지의 분석 캐시에 있는
-긴 변 최대 640화소 미리보기를 PNG로 반환한다. `X-Image-Scale`은 원본 기준이다.
+PNG 미리보기는 긴 변 기준 최대 640화소이며, Watershed 색상 지도는 최대 768화소까지 저장한다. `X-Image-Scale`은 원본 기준이다.
 `/api/results`의 이미지별 `process`에는 `seeds`, `before_merge`, `final_regions` 개수가 들어간다.
+앱은 Watershed 영역을 유지하고 ROI 안의 빈 경계 화소를 인접 영역에 배정한 지도로 경계와 측정값을 만든다.
+씨앗 영역과 이어지지 않은 ROI 조각은 각각 독립 영역으로 측정하며, 그 개수는 `unseeded_regions`에 담긴다.
 해당 입력으로 완료된 단계 그림이 없으면 `process`는 null이고 그림 요청은 `not_ready`다.
 
 ## 4. 세션 보기 `GET /api/view`

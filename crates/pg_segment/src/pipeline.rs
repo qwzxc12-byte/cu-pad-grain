@@ -40,7 +40,7 @@ pub struct SegmentParams {
     pub seed_h: f32,
     /// 최소 grain 넓이(화소). 기본 20. 이보다 작은 영역은 이웃에 합친다. 0이나 1이면 합치지 않는다.
     pub min_area_px: u32,
-    /// 약한 경계 합치기. 기본 켬. 끄면 논문(Kumar 외 2026)의 순서 그대로 watershed 결과를 쓴다.
+    /// 약한 경계 합치기. 기본 켬. 작은 영역 정리는 최소 넓이 설정을 따른다.
     pub merge_weak: bool,
     /// 약한 경계로 보는 밝기 차 문턱(DN). 기본 8.0. 경계 근처 밝기 차가 이보다 작아야 합친다.
     pub weak_contrast: f32,
@@ -301,7 +301,7 @@ pub fn segment_grains(
     region: &Mask,
     params: &SegmentParams,
 ) -> Result<SegmentOutput, SegmentError> {
-    segment_impl(intensity, edges, region, None, params, None)
+    segment_grains_with_piece_recovery(intensity, edges, region, params, true, None)
 }
 
 /// 측정에 사용한 중간 버퍼가 살아 있는 동안 읽기만 하는 관찰자.
@@ -319,7 +319,20 @@ pub fn segment_grains_observed(
     params: &SegmentParams,
     observer: &mut dyn BasinObserver,
 ) -> Result<SegmentOutput, SegmentError> {
-    segment_impl(intensity, edges, region, None, params, Some(observer))
+    segment_grains_with_piece_recovery(intensity, edges, region, params, true, Some(observer))
+}
+
+/// 전체 ROI를 분할한다. 닫힌 조각 복원을 끄면 경계 띠의 빈 화소는 인접 Watershed 영역에 배정한다.
+/// `observer`는 경계 띠를 채우기 전의 씨앗과 Watershed 영역을 받는다.
+pub fn segment_grains_with_piece_recovery(
+    intensity: &Gray8,
+    edges: &Mask,
+    region: &Mask,
+    params: &SegmentParams,
+    restore_enclosed_pieces: bool,
+    observer: Option<&mut dyn BasinObserver>,
+) -> Result<SegmentOutput, SegmentError> {
+    segment_impl(intensity, edges, region, None, params, restore_enclosed_pieces, observer)
 }
 
 /// [`segment_grains`]와 같되, 분석 영역을 구역(`zones`)으로 나눠 구역 사이의 선을 "경계 후보"로 넣는다.
@@ -347,7 +360,7 @@ pub fn segment_grains_zoned(
     zones: &Image<u8>,
     params: &SegmentParams,
 ) -> Result<SegmentOutput, SegmentError> {
-    segment_impl(intensity, edges, region, Some(zones), params, None)
+    segment_impl(intensity, edges, region, Some(zones), params, true, None)
 }
 
 /// 1~4단계의 결과(구역 하나).
@@ -365,6 +378,7 @@ fn segment_impl(
     region: &Mask,
     zones: Option<&Image<u8>>,
     params: &SegmentParams,
+    restore_enclosed_pieces: bool,
     observer: Option<&mut dyn BasinObserver>,
 ) -> Result<SegmentOutput, SegmentError> {
     params.validate()?;
@@ -402,7 +416,7 @@ fn segment_impl(
     let mut stats = SegmentStats::default();
     match zones {
         None => {
-            let b = basins_of(&edge_in, region, intensity, params, observer)?;
+            let b = basins_of(&edge_in, region, intensity, params, restore_enclosed_pieces, observer)?;
             stats.seeds = b.seeds;
             stats.enclosed_pieces = b.enclosed;
             stats.orphan_pieces = b.orphans;
@@ -446,7 +460,7 @@ fn segment_impl(
                         .map(|(&e, &m)| u8::from(e != 0 && m != 0))
                         .collect(),
                 };
-                let b = basins_of(&part_edges, &part, intensity, params, None)?;
+                let b = basins_of(&part_edges, &part, intensity, params, restore_enclosed_pieces, None)?;
                 for (dst, &src) in labels.data.iter_mut().zip(&b.labels.data) {
                     if src != 0 {
                         *dst = n_labels + src;
@@ -520,6 +534,7 @@ fn basins_of(
     region: &Mask,
     intensity: &Gray8,
     params: &SegmentParams,
+    restore_enclosed_pieces: bool,
     mut observer: Option<&mut dyn BasinObserver>,
 ) -> Result<Basins, SegmentError> {
     let (w, h) = (region.w, region.h);
@@ -607,10 +622,10 @@ fn basins_of(
     let mut n_labels = n_seeds;
 
     // 3-1. 팽창한 경계에 속이 모두 덮인 닫힌 조각에 새 번호.
-    let enclosed = if params.edge_dilate == 0 {
-        0
-    } else {
+    let enclosed = if restore_enclosed_pieces && params.edge_dilate > 0 {
         label_enclosed_pieces(&mut basins, edge_in, &interior, region, n_labels)?
+    } else {
+        0
     };
     n_labels += enclosed;
 

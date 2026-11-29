@@ -89,6 +89,8 @@ pub struct Settings {
     pub edge_dilate: u32,
     /// watershed 씨앗 깊이(화소). 클수록 씨앗이 줄어 덜 나뉜다.
     pub seed_depth: f64,
+    /// 경계 팽창으로 내부가 덮인 닫힌 조각을 별도 영역으로 복원한다.
+    pub restore_enclosed_pieces: bool,
     /// 약한 경계로 보는 밝기 차 문턱(DN).
     pub weak_contrast: f64,
     /// 약한 경계로 보는 받침 비율 문턱(0~1).
@@ -158,6 +160,7 @@ impl Default for Settings {
             // `pg_segment`의 f32 기본값을 f64로 바로 옮기면 0.35가 0.3499999940395355가 되어 JSON·화면에
             // 꼬리가 보인다. 사람이 적는 10진수 그대로 두려고 가장 짧은 표기를 거쳐 옮긴다.
             seed_depth: f32_as_written(seg.seed_h),
+            restore_enclosed_pieces: true,
             weak_contrast: f32_as_written(seg.weak_contrast),
             weak_support: f32_as_written(seg.weak_support),
             keep_twin_bands: seg.keep_twin_bands,
@@ -659,6 +662,13 @@ static DEFS: &[Def] = &[
         "화소",
         0,
         3
+    ),
+    def_bool!(
+        "restore_enclosed_pieces",
+        restore_enclosed_pieces,
+        Advanced,
+        "닫힌 조각 복원",
+        "경계를 두껍게 한 뒤 내부가 사라진 닫힌 조각을 별도 영역으로 셉니다."
     ),
     def_num!(
         "seed_depth",
