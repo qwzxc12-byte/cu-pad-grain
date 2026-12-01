@@ -48,6 +48,7 @@ pub enum PipelineError {
     Filter(FilterError),
     /// 대비 보정·경계 찾기 단계의 오류.
     Edge(EdgeError),
+    DsInference(String),
     /// 영역 나누기 단계의 오류.
     Segment(SegmentError),
     /// 측정 단계의 오류.
@@ -119,6 +120,7 @@ impl fmt::Display for PipelineError {
             PipelineError::Settings(e) => write!(f, "{e}"),
             PipelineError::Filter(e) => write!(f, "잡음 제거 단계: {e}"),
             PipelineError::Edge(e) => write!(f, "대비 보정·경계 찾기 단계: {e}"),
+            PipelineError::DsInference(message) => write!(f, "DS U-Net 경계 추론: {message}"),
             PipelineError::Segment(e) => write!(f, "영역 나누기 단계: {e}"),
             PipelineError::Measure(e) => write!(f, "측정 단계: {e}"),
             PipelineError::Cancelled => write!(f, "분석을 취소했습니다."),

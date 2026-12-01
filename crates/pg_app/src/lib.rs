@@ -9,6 +9,8 @@
 
 pub mod app;
 pub mod cli;
+mod gpu_training;
+pub mod label_agent;
 mod mime;
 pub mod roi_file;
 mod tune;
@@ -20,6 +22,7 @@ use pg_httpd::{LogFn, PortChoice, Server, ServerConfig};
 use pg_session::{Session, SessionConfig, SessionHandle, SessionLimits};
 
 pub use app::App;
+pub use gpu_training::training_cli;
 
 /// 프로그램 버전.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

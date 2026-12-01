@@ -31,15 +31,14 @@
 //! |---|---|
 //! | S1 | 영상, (켜져 있으면) 전체 영역 마스크·세기·줄무늬 폭·길이 |
 //! | S2 | S1 열쇠, 실제로 쓰는 `h`, template·search 창 |
-//! | S3 | S2 열쇠, clip limit, 타일 수, (대비 맞춤으로 늘릴 때) 가운데 밝기와 늘림 배수 |
-//! | S4 | S3 열쇠, Canny 두 문턱, L2 |
+//! | S3 | S2 열쇠, clip limit, 타일 수, 대비 늘림 값, 약한 단차 강조 때 전체 ROI 마스크 |
+//! | S4 | S3 열쇠, 경계 검출 방법, 두 문턱, L2 |
 //! | S5 | S4 열쇠, S2 열쇠, 전체 영역 마스크, 영역 나누기 설정(문턱 단위와 흐린 조각 문턱 포함) |
 //! | S6 | S5 열쇠, 영역·접합선·cut 마스크, 화소 크기, 시험선 수, 최소 구간 길이, 실제 최소 다리 폭, 걸친 grain 최소 깊이 |
 //!
 //! 열쇠는 결과가 아니라 입력으로 정하므로, 앞 단계가 다시 계산되면(결과가 우연히 같아도) 뒤 단계도 다시 계산한다.
 //! 같은 열쇠면 결과는 비트까지 같다(모든 단계가 결정적이다).
 
-use pg_edge::{canny, clahe};
 use pg_filter::{nl_means, reduce_vertical_stripes};
 use pg_img::{Gray8, Labels, Mask};
 use pg_measure::{BondLine, Scale};
@@ -48,7 +47,7 @@ use crate::ProcessPreviews;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::contrast::{contrast_factor, estimate_contrast, stretch_about, threshold_unit};
+use crate::contrast::{estimate_contrast, prepare_image, stretch_parameters, threshold_unit};
 use crate::diagnostics::{Diagnostics, EdgeDiagnostics, MIX_STD_DN, edge_diagnostics};
 use crate::error::PipelineError;
 use crate::fingerprint::Fingerprinter;
@@ -121,7 +120,7 @@ impl Stage {
             Stage::Destripe => "커튼 줄무늬 줄이기",
             Stage::Denoise => "잡음 제거",
             Stage::Contrast => "대비 보정(CLAHE)",
-            Stage::Edges => "경계 찾기(Canny)",
+            Stage::Edges => "경계 찾기",
             Stage::Segment => "영역 나누기",
             Stage::Measure => "측정",
         }
@@ -278,6 +277,16 @@ impl StageCache {
     /// 잡음 제거 결과(있으면). 화면에서 겹쳐 볼 바탕으로 쓸 수 있다.
     pub fn denoised(&self) -> Option<&Gray8> {
         self.denoised.as_ref().map(|(_, g)| g)
+    }
+
+    /// Full-resolution contrast image from the most recent cached analysis, if retained.
+    pub fn contrast_image(&self) -> Option<&Gray8> {
+        self.contrast.as_ref().map(|(_, image)| image)
+    }
+
+    /// Detector output before watershed from the most recent cached analysis, if retained.
+    pub fn detected_edges(&self) -> Option<Mask> {
+        self.edges.as_ref().map(|(_, edges)| edges.to_mask())
     }
 
     /// 보관한 자료의 대략의 바이트 수.
@@ -461,6 +470,7 @@ fn compute_keys(
     image_fp: &str,
     regions_fp: &str,
     derived: &Derived,
+    edge_mask: Option<&Mask>,
 ) -> Keys {
     let Derived {
         tiles,
@@ -518,6 +528,9 @@ fn compute_keys(
             f.bool(true).f64(center).f64(gain);
         }
     }
+    if s.enhance_weak_steps {
+        f.str("weak_steps_v1").child(&full_fp);
+    }
     let k3 = f.finish();
 
     let mut f = Fingerprinter::new();
@@ -527,6 +540,15 @@ fn compute_keys(
         .f64(thresholds.0)
         .f64(thresholds.1)
         .bool(s.canny_l2);
+    if let Some(mask) = edge_mask {
+        f.str("external_edge_mask");
+        f.mask(mask);
+    } else if s.edge_method != crate::EdgeMethod::Canny {
+        f.str(s.edge_method.id());
+        if let Some(cutoff) = s.edge_method.ds_threshold(s.edge_sensitivity) {
+            f.f64(cutoff).child(&full_fp);
+        }
+    }
     let k4 = f.finish();
 
     let p = s.segment_params_scaled(unit, faint_noise);
@@ -617,12 +639,55 @@ pub fn analyze(
     cache: &mut StageCache,
     opts: &mut RunOptions<'_>,
 ) -> Result<ImageAnalysis, PipelineError> {
+    analyze_inner(input, cache, opts, None, None)
+}
+
+/// The model receives the contrast image, full ROI and score cutoff, and returns one mask byte per pixel.
+pub type DsDetector = dyn Fn(crate::EdgeMethod, &Gray8, &Mask, f64) -> Result<Vec<u8>, String> + Send + Sync;
+
+pub fn analyze_with_ds_detector(
+    input: &AnalysisInput<'_>,
+    cache: &mut StageCache,
+    opts: &mut RunOptions<'_>,
+    detector: &DsDetector,
+) -> Result<ImageAnalysis, PipelineError> {
+    analyze_inner(input, cache, opts, None, Some(detector))
+}
+
+/// Run the same watershed and measurements using a full-resolution detector mask.
+/// Nonzero pixels mark boundaries. The cache key includes the supplied mask.
+pub fn analyze_with_edge_mask(
+    input: &AnalysisInput<'_>,
+    edge_mask: &Mask,
+    cache: &mut StageCache,
+    opts: &mut RunOptions<'_>,
+) -> Result<ImageAnalysis, PipelineError> {
+    analyze_inner(input, cache, opts, Some(edge_mask), None)
+}
+
+fn analyze_inner(
+    input: &AnalysisInput<'_>,
+    cache: &mut StageCache,
+    opts: &mut RunOptions<'_>,
+    edge_mask: Option<&Mask>,
+    ds_detector: Option<&DsDetector>,
+) -> Result<ImageAnalysis, PipelineError> {
     // ---- 검사(무거운 계산 전에 모두) ----
     let settings = input.settings;
     settings.validate()?;
     let image = input.image;
     check_image(image)?;
     let (w, h) = (image.w, image.h);
+    if let Some(mask) = edge_mask {
+        if !image.same_size(mask) {
+            return Err(PipelineError::SizeMismatch {
+                what: "external edge mask",
+                expected: (w, h),
+                actual: (mask.w, mask.h),
+            });
+        }
+        check_image(mask)?;
+    }
     let scale = make_scale(input.px_w_nm, input.px_h_nm)?;
     let parts = resolve(input.regions, input.bond_line.as_ref(), w, h)?;
     let min_bridge = effective_min_bridge_nm(settings, &scale, input.group_max_px_nm)?;
@@ -654,21 +719,8 @@ pub fn analyze(
     } else {
         None
     };
-    let contrast_f = contrast_factor(contrast.map(|(spread, _)| spread), stretch_noise);
-    // 키우거나 흐려진 그림에서는 대비를 늘리지 않는다(늘리는 쪽 배수만 1 쪽으로 당긴다. 0.05 단위).
-    // 화소보다 굵은 얼룩의 크기는 화소 잡음으로 잴 수 없어서, 대비를 늘리면 그 얼룩이 경계로 잡힌다.
     let enlarged_w = noise_est.map_or(0.0, |e| e.enlarged_weight());
-    let contrast_f = if contrast_f < 1.0 && enlarged_w > 0.0 {
-        ((contrast_f + enlarged_w * (1.0 - contrast_f)) * 20.0).round() / 20.0
-    } else {
-        contrast_f
-    };
-    // 배수가 1이 아니면 CLAHE 앞에서 `1 / 배수`배로 늘린다. 가운데 밝기는 4 DN 단위로 맞춘다
-    // (영역을 조금 고쳐 가운데가 살짝 달라져도 뒤 단계를 다시 하지 않게).
-    let stretch: Option<(f64, f64)> = match contrast {
-        Some((_, mid)) if contrast_f != 1.0 => Some(((mid / 4.0).round() * 4.0, 1.0 / contrast_f)),
-        _ => None,
-    };
+    let (contrast_f, stretch) = stretch_parameters(contrast, stretch_noise, enlarged_w);
     // 흐린 조각 정리의 문턱은 잰 잡음 σ를 0.5 DN 단위로 맞춘 값이다(영역을 조금 고쳐도 그대로이게).
     let faint_noise = if settings.faint_area_factor > 1.0 {
         noise.map(|v| (v * 2.0).round() / 2.0)
@@ -701,6 +753,7 @@ pub fn analyze(
             unit,
             faint_noise,
         },
+        edge_mask,
     );
     let [k1, k2, k3, k4, k5, k6] = &keys.k;
 
@@ -806,15 +859,7 @@ pub fn analyze(
         let src = denoised.ok_or(PipelineError::CacheCorrupt {
             stage: "잡음 제거"
         })?;
-        let out = match stretch {
-            None => clahe(src, settings.clahe_clip_limit, tiles.0, tiles.1)?,
-            Some((center, gain)) => clahe(
-                &stretch_about(src, center, gain),
-                settings.clahe_clip_limit,
-                tiles.0,
-                tiles.1,
-            )?,
-        };
+        let out = prepare_image(src, &input.regions.full, settings, stretch)?;
         bump(&mut cache.runs, Stage::Contrast);
         if cache.policy.keep_contrast {
             cache.contrast = Some((k3.clone(), out));
@@ -847,7 +892,19 @@ pub fn analyze(
                 }
             }
         };
-        let out = canny(src, thresholds.0, thresholds.1, settings.canny_l2)?;
+        let out = match (edge_mask, ds_detector, settings.edge_method.ds_threshold(settings.edge_sensitivity)) {
+            (Some(mask), _, _) => mask.clone(),
+            (None, Some(detect), Some(cutoff)) => {
+                let bytes = detect(settings.edge_method, src, &input.regions.full, cutoff)
+                    .map_err(PipelineError::DsInference)?;
+                if bytes.iter().any(|&v| v > 1) {
+                    return Err(PipelineError::DsInference("경계 마스크에 0과 1 이외의 값이 있습니다.".into()));
+                }
+                Mask::from_vec(w, h, bytes)
+                    .map_err(|_| PipelineError::DsInference("경계 마스크의 크기가 영상과 다릅니다.".into()))?
+            }
+            _ => settings.edge_method.detect(src, thresholds.0, thresholds.1, settings.canny_l2)?,
+        };
         if cache.capture_previews {
             previews = Some(ProcessPreviews::capture(src, &out));
         }

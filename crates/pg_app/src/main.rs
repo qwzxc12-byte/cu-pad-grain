@@ -33,14 +33,15 @@ fn install_panic_hook() {
     }));
 }
 
-fn run_server(opts: &ServeOptions) -> Result<(), String> {
+fn run_server(opts: &ServeOptions, training: bool) -> Result<(), String> {
     let log: pg_httpd::LogFn = Arc::new(|kind: LogKind, message: &str| match kind {
         LogKind::Access => {}
         LogKind::Rejected => println!("[거절] {message}"),
         LogKind::Error => println!("[서버 오류] {message}"),
     });
     let (server, app, handle) = pg_app::prepare(opts, Some(log))?;
-    let url = server.base_url();
+    let mut url = server.base_url();
+    if training { url.push_str("training.html"); }
     println!("{url}");
     println!(
         "Cu pad 분석 {} — 이 PC 안(127.0.0.1)에서만 열리는 분석 화면입니다.",
@@ -116,7 +117,25 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let training = matches!(&command, Command::Training(_));
     match command {
+        Command::Train(args) => match pg_app::training_cli(&args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("학습 명령 실패 · {err}");
+                ExitCode::FAILURE
+            }
+        },
+        Command::Labels(args) => match pg_app::label_agent::run(&args) {
+            Ok(value) => {
+                println!("{}", value.to_json_pretty());
+                ExitCode::SUCCESS
+            }
+            Err(message) => {
+                eprintln!("{}", pg_base::Obj::new().put("error", message).build().to_json());
+                ExitCode::from(2)
+            }
+        },
         Command::Help => {
             print!("{}", cli::help_text());
             flush();
@@ -140,7 +159,7 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        Command::Serve(mut opts) => {
+        Command::Serve(mut opts) | Command::Training(mut opts) => {
             match &opts.roi_settings {
                 Some(p) if !p.exists() => {
                     println!("오류: ROI 설정 파일이 없습니다: {}", p.display());
@@ -151,7 +170,7 @@ fn main() -> ExitCode {
                 Some(_) => {}
                 None => opts.roi_settings = pg_app::roi_file::default_path(),
             }
-            let result = panic::catch_unwind(AssertUnwindSafe(|| run_server(&opts)))
+            let result = panic::catch_unwind(AssertUnwindSafe(|| run_server(&opts, training)))
                 .unwrap_or_else(|_| {
                     Err("프로그램 내부 오류로 분석 화면을 멈췄습니다. 위의 '내부 오류' 줄을 적어 주세요.".to_string())
                 });

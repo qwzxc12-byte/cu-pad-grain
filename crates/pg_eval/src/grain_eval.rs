@@ -34,7 +34,6 @@
 //! println!("{:+.1}%", 100.0 * e.mean_intercept_err());
 //! ```
 
-use pg_edge::{canny, clahe};
 use pg_img::{Gray8, Labels, Mask};
 use pg_pipeline::{
     AnalysisInput, BondLine, CachePolicy, ImageAnalysis, Measurements, PadPart, Regions,
@@ -715,13 +714,24 @@ pub fn stage_images(p: &Prepared, settings: &Settings) -> Result<Option<(Gray8, 
     let Some(den) = p.cache.denoised() else {
         return Ok(None);
     };
-    let tiles = settings.clahe_tiles(den.w, den.h);
+    let stretch = if settings.contrast_adapt {
+        let roi = &p.regions.full;
+        let raw = &p.synth.gray8;
+        let noise = pg_pipeline::estimate_noise(raw, roi);
+        pg_pipeline::contrast::stretch_parameters(
+            pg_pipeline::estimate_contrast(raw, roi),
+            noise.map(|n| n.effective_dn()),
+            noise.map_or(0.0, |n| n.enlarged_weight()),
+        ).1
+    } else {
+        None
+    };
     let th = settings
         .canny_thresholds()
         .map_err(|e| format!("Canny 문턱: {e}"))?;
-    let c = clahe(den, settings.clahe_clip_limit, tiles.0, tiles.1)
-        .map_err(|e| format!("CLAHE: {e}"))?;
-    let e = canny(&c, th.0, th.1, settings.canny_l2).map_err(|e| format!("Canny: {e}"))?;
+    let c = pg_pipeline::contrast::prepare_image(den, &p.regions.full, settings, stretch)
+        .map_err(|e| format!("대비 보정: {e}"))?;
+    let e = settings.edge_method.detect(&c, th.0, th.1, settings.canny_l2).map_err(|e| format!("경계 검출: {e}"))?;
     Ok(Some((c, e)))
 }
 

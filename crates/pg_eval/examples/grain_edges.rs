@@ -76,6 +76,7 @@ fn main() {
             SettingKind::Bool => SettingValue::Bool(v == "1" || v == "true"),
             SettingKind::Int => SettingValue::Int(v.parse().unwrap_or(0)),
             SettingKind::Num => SettingValue::Num(v.parse().unwrap_or(0.0)),
+            SettingKind::EdgeMethod => SettingValue::EdgeMethod(pg_pipeline::EdgeMethod::from_id(v).unwrap_or_else(|| { eprintln!("모르는 경계 검출 방법: {v}"); std::process::exit(2) })),
             SettingKind::OptNum => SettingValue::OptNum(v.parse().ok()),
         };
         if let Err(e) = s.set(k, value) {

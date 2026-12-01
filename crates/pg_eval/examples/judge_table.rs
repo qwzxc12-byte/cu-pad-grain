@@ -636,6 +636,7 @@ fn build_settings(sets: &[(String, String)]) -> Result<Settings, String> {
             }),
             SettingKind::Int => SettingValue::Int(v.parse().map_err(|_| bad())?),
             SettingKind::Num => SettingValue::Num(v.parse().map_err(|_| bad())?),
+            SettingKind::EdgeMethod => SettingValue::EdgeMethod(pg_pipeline::EdgeMethod::from_id(v).ok_or_else(bad)?),
             SettingKind::OptNum => SettingValue::OptNum(if v == "auto" {
                 None
             } else {
@@ -1303,11 +1304,10 @@ fn part_hint(args: &Args, settings: &Settings) -> Result<(), String> {
             1,
         )
         .map_err(|e| e.to_string())?;
-        let tiles = settings.clahe_tiles(den.w, den.h);
-        let cl = pg_edge::clahe(&den, settings.clahe_clip_limit, tiles.0, tiles.1)
+        let cl = pg_pipeline::contrast::prepare_image(&den, region, settings, None)
             .map_err(|e| e.to_string())?;
         let edges =
-            pg_edge::canny(&cl, th.0, th.1, settings.canny_l2).map_err(|e| e.to_string())?;
+            settings.edge_method.detect(&cl, th.0, th.1, settings.canny_l2).map_err(|e| e.to_string())?;
         let (mut n, mut hit) = (0u64, 0u64);
         for (&r, &e) in region.data.iter().zip(&edges.data) {
             if r != 0 {

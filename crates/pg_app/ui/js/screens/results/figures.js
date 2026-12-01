@@ -1,10 +1,10 @@
 import { h, clear } from "../../lib/dom.js";
 import { createImageCache } from "../shared/images.js";
 
-const steps = [
+const processSteps = (method, contrast) => [
     ["입력 영상", ["base"]],
-    ["잡음 제거 후 대비 보정", ["contrast"]],
-    ["경계 후보 · Canny", ["edges"]],
+    ["대비 보정 · " + contrast, ["contrast"]],
+    ["경계 후보 · " + method, ["edges"]],
     ["거리 지도와 씨앗 (빨간 점)", ["seeds"]],
     ["Watershed 영역 (색은 영역 구분)", ["watershed"]],
     ["측정에 사용한 결정립 경계", ["base", "boundaries"]]
@@ -60,6 +60,7 @@ export function resultFigures(ctx, im, result) {
     if (result.process) {
         const grid = h("div", { class: "res-stage-grid" });
         const counts = result.process;
+        const steps = processSteps(counts.method_label || "Canny", counts.contrast_label || "기본 CLAHE");
         const isolated = counts.unseeded_regions > 0
             ? " (씨앗이 닿지 않은 고립 영역 " + counts.unseeded_regions.toLocaleString() + "개 포함)"
             : "";

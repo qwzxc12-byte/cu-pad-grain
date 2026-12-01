@@ -1,0 +1,56 @@
+.grain-editor {
+    width: min(1280px, 96vw);
+    max-height: 96vh;
+    box-sizing: border-box;
+    overflow: auto;
+    border: 1px solid var(--line-strong);
+    border-radius: 14px;
+    padding: 16px 20px;
+    color: var(--ink);
+    background: var(--paper);
+}
+.grain-editor::backdrop { background: rgba(20,23,28,.56); }
+.grain-editor header, .grain-editor .ge-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 12px;
+    margin-bottom: 8px;
+}
+.grain-editor header h2 { font-size: 1.2rem; margin: 0; }
+.grain-editor header span { overflow-wrap: anywhere; flex: 1; }
+.grain-editor .ge-row[hidden], .grain-editor [hidden] { display: none; }
+.grain-editor button[aria-pressed="true"] { color: white; background: var(--brand-2); }
+.grain-editor label { display: inline-flex; align-items: center; gap: 5px; }
+.grain-editor .ge-phases { display: flex; gap: 6px; list-style: none; padding: 0; margin: 0 0 8px; counter-reset: phase; }
+.grain-editor .ge-phases li { counter-increment: phase; flex: 1; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px;
+    background: var(--paper-2); color: var(--ink-soft); font-size: .9rem; }
+.grain-editor .ge-phases li::before { content: counter(phase) ". "; font-weight: 700; }
+.grain-editor .ge-phases li[aria-current="step"] { border-color: #126349; background: #e8f3ee; color: var(--ink); font-weight: 650; }
+.grain-editor .ge-body { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 16px; align-items: start; }
+.grain-editor .ge-side { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.grain-editor .ge-side .ge-row { margin: 0; }
+.grain-editor .ge-stage { width: 100%; height: clamp(240px, 64vh, 760px); background: #202126; }
+.grain-editor canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
+.grain-editor .ge-status, .grain-editor .ge-help { margin: 0; min-height: 1.5em; line-height: 1.5; }
+.grain-editor .ge-help { padding: 10px 12px; border-left: 3px solid #075db2; border-radius: 6px; background: #f0f6fd; }
+.grain-editor .ge-status { font-weight: 550; }
+.grain-editor .ge-status:empty { display: none; }
+.grain-editor .ge-footer { flex-direction: column; align-items: stretch; gap: 10px; padding: 12px; border: 1px solid var(--line-strong); border-radius: 10px; }
+.grain-editor .ge-footer label { justify-content: space-between; }
+.grain-editor .ge-split { font-size: 1rem; }
+.grain-editor .ge-save { min-height: 44px; color: white; background: #126349; font-weight: 650; }
+.grain-editor .ge-save:disabled { color: var(--ink-faint); background: rgba(0,0,0,.06); }
+.grain-editor .ge-save-hint { margin: 0; font-size: .88rem; color: var(--ink-soft); line-height: 1.45; }
+.grain-editor .ge-saved { padding: 10px; border-radius: 10px; background: var(--ok-bg); }
+.grain-editor details { max-width: 100%; }
+.grain-editor summary { cursor: pointer; }
+.grain-editor pre { overflow-x: auto; padding: 8px; background: var(--paper-2); }
+.grain-editor .ge-row select, .grain-editor .ge-row input:not([type="checkbox"]) {
+    border: 1px solid var(--input-line); border-radius: 5px; padding: .3em .5em; font: inherit;
+}
+@media (max-width: 900px) {
+    .grain-editor .ge-body { grid-template-columns: 1fr; }
+    .grain-editor .ge-stage { height: clamp(220px, 50vh, 560px); }
+}
+

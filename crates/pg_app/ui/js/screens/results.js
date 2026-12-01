@@ -6,6 +6,7 @@
 import { h, clear } from "../lib/dom.js";
 import { errorText } from "../lib/api.js";
 import { resultFigures } from "./results/figures.js";
+import { openGrainEditor } from "./results/grain-editor.js";
 import { sensitivityControls } from "./shared/edge-sensitivity.js";
 
 export const title = "3 결과";
@@ -61,7 +62,7 @@ async function onView(v) {
     const ready = v.results_ready === true;
     if (v.stage !== "results") return;
     S.sensitivity.update(v);
-    const key = JSON.stringify(v.edge_sensitivity?.cases || {});
+    const key = JSON.stringify(v.edge_sensitivity || {});
     if (!ready || S.settingsKey !== key) {
         S.settingsKey = key;
         S.request?.abort();
@@ -84,7 +85,7 @@ async function load() {
     try {
         const r = await state.ctx.api.get("/api/results", { signal: request.signal });
         if (S !== state || state.request !== request) return;
-        if (r && r.ready && JSON.stringify(r.edge_sensitivity?.cases || {}) === state.settingsKey) {
+        if (r && r.ready && JSON.stringify(r.edge_sensitivity || {}) === state.settingsKey) {
             S.res = r;
             paint();
         } else {
@@ -439,7 +440,8 @@ function select(ref) {
         metric("IVL (%)", ivlText(b));
         metric("접합선", lineName(result));
     }
-    S.viewHost.append(h("h3", { class: "res-view-title", text: result.file_name + " · " + result.condition_name }), metrics, figure.el);
+    const edit = S.ctx.ui.button("학습 데이터 생성", () => openGrainEditor(S.ctx.api, im));
+    S.viewHost.append(h("h3", { class: "res-view-title", text: result.file_name + " · " + result.condition_name }), edit, metrics, figure.el);
     if (result.bond) S.viewHost.appendChild(voidTable(result.bond));
     else if (result.bond_note) S.viewHost.appendChild(h("p", { class: "ui-muted", text: result.bond_note }));
 }

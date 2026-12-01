@@ -216,7 +216,13 @@ PNG 미리보기는 긴 변 기준 최대 640화소이며, Watershed 색상 지�
 
 ## 5. 결과 `GET /api/results`
 
-ROI·결과 단계의 세션 보기와 결과 응답에는 `edge_sensitivity`가 있다.
+`local_clahe`는 타일 크기 64 px, clip limit 1을 쓴다. `weak_steps`는 같은 보정 뒤 ROI의 3×3 블록에서
+양쪽 평균 차가 2~16 DN인 안정된 구간을 모아 밝기 변환표를 만든다. 변환표의 추가 보정량은 최대 ±8 DN이다.
+분할 과정의 `contrast_label`과 `method_label`은 각각 실제로 사용한 대비 보정과 경계 검출 방법의 표시 이름이다.
+ROI·결과 단계의 세션 보기와 결과 응답에는 `edge_sensitivity`가 있다. `contrasts`는 CASE별 대비 보정 ID, `contrast_choices`는 선택 가능한 대비 보정 목록이다. `methods`는 CASE별 방법 ID, `choices`는 지원 방법의 `value`·`label` 목록이다.
+`ds_unet_initial`은 시드 20261201로 초기화한 미학습 모델을 사용한다. `ds_unet_adapted`는 배포한 `DS.pt`와 `best-head.pt`를 사용한다.
+두 방법은 로컬 Python 환경에서 대비 보정 영상의 경계 점수를 구하고, ROI 안에서 문턱을 넘거나 같은 화소를 가는 선으로 만들어 Watershed에 전달한다.
+민감도 0, 40, 100의 점수 문턱은 미학습 모델에서 각각 1, 0.5, 0이고, 합성 데이터 학습 모델에서는 1, 0.65, 0이다. 중간 값은 구간마다 선형 보간한다.
 `default`는 초기 민감도이고 `cases`에는 분석 대상이 있는 CASE의 현재 값이 들어간다(예: `{"case1":75,"case2":40}`).
 분석 중인 결과 응답은 `ready: false`와 제목·진행 수를 준다. 분석이 끝나면 아래 결과를 함께 준다.
 
@@ -374,7 +380,7 @@ ROI·결과 단계의 세션 보기와 결과 응답에는 `edge_sensitivity`가
 | `/api/upload` | 파일 바이트. 머리말 `X-File-Name`(퍼센트 인코딩 파일 이름), `X-Rel-Path`(폴더로 올리면 상대 경로, 예: `조건A/a.tif`) | collect | 이미지 하나 올리기. 응답 `{ok, id, image_count}`(보기 없음). 이미지가 하나도 없을 때 ROI 설정 파일(`roi-settings.txt`)을 다시 읽고, 틀린 줄이 있으면 `bad_request` |
 | `/api/example` | `{}` | collect | 예시 이미지(합성, 조건 2개 × 3장) 넣기. 응답에 `ids` |
 | `/api/images/clear` | `{}` | collect | 올린 이미지 모두 지우기 |
-| `/api/settings/edge-sensitivity` | `{case: "case1"\|"case2", value: 0~100 정수}` | roi·results | 해당 CASE의 Canny 민감도를 바꾼다. 결과 단계에서는 그 CASE의 분석 대상 이미지를 다시 계산한다. 같은 값이면 현재 결과를 사용한다. |
+| `/api/settings/edge-sensitivity` | `{case: "case1"\|"case2", value: 0~100 정수}` | roi·results | 민감도와 선택 필드 `method`(검출), `contrast`(전처리)를 함께 적용한다. `contrast`는 `standard`, `local_clahe`, `weak_steps` 중 하나다. 생략한 필드는 현재 선택을 유지한다. 결과 단계에서는 그 CASE의 분석 대상 이미지를 다시 계산한다. 전처리·방법·민감도가 모두 같으면 현재 결과를 사용한다. |
 | `/api/image/remove` | `{ref}` | collect | 이미지 하나 지우기 |
 | `/api/setup` | `{condition?: 조건 id(없으면 모든 조건), case?: "case1"\|"case2"\|"auto", missing_case?: "case1"\|"case2"\|"auto", analysis?: "grain"\|"joint"}` | collect | 시편·분석 고르기. CASE 2는 늘 결정 size로 분석한다. `missing_case`는 장비 정보로 CASE를 알 수 없는 이미지에만 쓴다(조건의 `case`를 고르지 않았을 때) |
 | `/api/pixel-size` | `{pixel_size_nm: 수 \| null, ref?}` | collect | `ref`가 없으면 장비 정보에 픽셀 크기가 없는 이미지 모두에 같은 값(0.001~1000000 nm/px. 따로 넣은 이미지는 그대로). `ref`를 주면 그 이미지에만(장비 정보에 있으면 `bad_request`). 응답에 `changed`(바꾼 장수) |
@@ -399,3 +405,34 @@ ROI·결과 단계의 세션 보기와 결과 응답에는 `edge_sensitivity`가
 ```json example=upload
 { "ok": true, "id": "i0123456789ab", "image_count": 1 }
 ```
+
+### 경계 학습 샘플
+
+결과 화면은 `/api/training/sample?ref=…&x=…&y=…&w=…&h=…`를 사용한다. 좌표는 데이터 바를 자른 분석용 영상의 원래 픽셀 기준이다. GET은 4바이트 little-endian JSON 길이, UTF-8 JSON, 회색 8비트 픽셀, little-endian u32 grain 번호를 순서대로 반환한다. 두 지도 모두 행 우선이다.
+
+POST는 같은 좌표와 길이 접두어를 쓰며 헤더에 `revision`, `die`, `split`, `reviewed`를 담는다. 뒤에 교정한 u32 번호 지도와 픽셀당 1바이트 표시(0 일반, 1 불확실, 2 확정한 약한 경계)를 보낸다. 응답은 선택 범위의 학습 샘플 ZIP이다. Cu 영역, 최근 분석 지문과 검토 여부를 검사한다. 학습·조정·최종 평가용 ZIP을 한 폴더에 각각 풀고 `python tools/grain_nn.py index --dataset <폴더>/dataset.json`을 실행하면 die와 원본의 중복 분할을 검사하고 학습 목록을 만든다.
+
+### 코드 에이전트 연결
+
+결과 화면에서 **학습 데이터 생성 → 검토 범위 선택 → 에이전트 작업 파일 저장**을 누른다. `.grainjob`에는 현재 교정 중인 범위의 원본 픽셀, grain 번호와 표시가 들어 있다. 나중에 같은 이미지를 같은 설정으로 분석하고 **작업 파일 이어 열기**를 누르면 이 상태를 복원한다.
+
+작업 파일과 실행 파일이 있는 폴더에서 아래처럼 호출한다. `sample.grainjob`은 실제로 저장한 이름으로 바꾼다. 코드 에이전트는 명령의 성공 결과를 표준 출력 JSON에서 읽고, 실패 시 종료 코드 2와 표준 오류의 JSON을 읽는다. 출력 파일은 새 경로를 지정한다.
+
+```powershell
+.\cu-pad-grain.exe labels help
+.\cu-pad-grain.exe labels inspect sample.grainjob
+.\cu-pad-grain.exe labels extract sample.grainjob image original.png
+.\cu-pad-grain.exe labels extract sample.grainjob overlay overlay.png
+.\cu-pad-grain.exe labels propose sample.grainjob operations.json proposal.json
+```
+
+`operations.json`은 UTF-8 JSON 배열이다. 좌표는 잘라낸 범위의 왼쪽 위가 `[0,0]`이며 x는 오른쪽, y는 아래로 증가한다. 아래는 형식 예시다. 실제 좌표는 원본과 오버레이를 대조해 정한다. 이웃 grain 합치기(`merge`), 선을 따라 나누기(`split`), 불확실 표시(`uncertain`), 약하지만 확실한 경계 표시(`weak`), 표시 지우기(`erase`)를 지원한다. 필요하면 `extract`의 `labels`와 `flags`로 원래 픽셀 순서의 번호 지도와 표시를 읽는다.
+
+```json
+[
+  {"op":"merge","a":[30,40],"b":[38,40]},
+  {"op":"uncertain","points":[[51,27],[54,32]],"radius":3}
+]
+```
+
+CLI는 명령 형식과 좌표를 검사한다. 웹 UI에서 **교정안 불러오기**를 누르면 영상, 분석 설정, 범위, 작업 픽셀의 SHA-256을 대조하고 동작을 순서대로 미리 적용한다. 분할이 성립하지 않거나 합칠 두 grain이 이웃하지 않으면 동작 번호를 표시하고 기존 라벨을 보존한다. 미리보기 체크로 전후를 비교한 뒤 **반영** 또는 **버리기**를 고른다. 반영한 묶음은 한 번에 실행 취소할 수 있다. 검토 완료 후 저장한 ZIP에는 `label_origin`이 기록된다. 에이전트 교정안을 반영한 샘플은 학습 또는 조정에 사용하고, 최종 평가에는 독립적으로 검토한 샘플을 사용한다.

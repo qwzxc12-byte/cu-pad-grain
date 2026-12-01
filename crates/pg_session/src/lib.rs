@@ -34,12 +34,14 @@ pub mod render;
 mod report;
 mod results;
 pub mod session;
+pub mod training;
 pub mod views;
 
+pub use pg_pipeline::EdgeMethod;
 pub use clock::{Clock, FixedClock, SystemClock, Timestamp};
 pub use error::{SessionError, SessionResult};
 pub use jobs::{Job, JobOutcome, SessionHandle};
-pub use model::{Analysis, ExclusionReason, FlagCode, SessionLimits, Stage};
+pub use model::{Analysis, ContrastProfile, ExclusionReason, FlagCode, SessionLimits, Stage};
 pub use render::{Format, Picture};
 pub use report::TZ_OFFSET_RANGE_MIN;
 pub use session::{PreparedUpload, RoiTruth, Session, SessionConfig};

@@ -12,8 +12,12 @@ pub enum Command {
     Version,
     /// ROI 설정 파일의 틀을 실행 파일 폴더에 만든다.
     WriteRoiSettings,
+    /// Run the offline label exchange CLI.
+    Labels(Vec<OsString>),
+    Train(Vec<OsString>),
     /// 서버를 띄운다.
     Serve(ServeOptions),
+    Training(ServeOptions),
 }
 
 /// 서버 옵션.
@@ -37,9 +41,14 @@ pub fn help_text() -> String {
         "cu-pad-grain {} — FIB 채널링 콘트라스트 Cu pad grain size 분석기
 
 쓰는 법: cu-pad-grain.exe [옵션]
+  cu-pad-grain.exe train check     로컬 Python, CUDA GPU, 전처리 EXE와 DS 가중치를 확인합니다.
+  cu-pad-grain.exe train run DATASET [--epochs N] [--batch N]
+                                   데이터셋 ZIP 또는 manifest.json으로 DS U-Net을 재학습합니다.
+  cu-pad-grain.exe labels help     코드 에이전트용 로컬 라벨 명령과 좌표 예시를 JSON으로 표시합니다.
   인수 없이 실행하면 이 PC 안(127.0.0.1)에서만 열리는 분석 화면을 브라우저에 엽니다.
 
 옵션:
+  --training          GPU 학습 창을 바로 엽니다.
   --no-browser        브라우저를 열지 않습니다(첫 줄의 주소를 직접 여세요).
   --port N            포트를 정합니다(0은 비어 있는 아무 포트, 기본값). 쓸 수 없으면 다른 포트를 씁니다.
   --ui-dir 폴더       개발용: 화면 파일을 이 폴더에서 바로 읽습니다.
@@ -75,6 +84,7 @@ fn value_of(
 pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
     let mut it = args.into_iter();
     let mut o = ServeOptions::default();
+    let mut training = false;
     let mut seen: Vec<String> = Vec::new();
     while let Some(raw) = it.next() {
         let arg = raw
@@ -89,6 +99,8 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Command, S
         }
         seen.push(name.clone());
         match name.as_str() {
+            "labels" if seen.len() == 1 => return Ok(Command::Labels(it.collect())),
+            "train" if seen.len() == 1 => return Ok(Command::Train(it.collect())),
             "--help" | "-h" | "/?" => return Ok(Command::Help),
             "--version" | "-V" => return Ok(Command::Version),
             "--write-roi-settings" => return Ok(Command::WriteRoiSettings),
@@ -96,6 +108,7 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Command, S
                 o.roi_settings = Some(PathBuf::from(value_of(&name, inline, &mut it)?));
             }
             "--no-browser" => o.no_browser = true,
+            "--training" => training = true,
             "--port" => {
                 let v = value_of(&name, inline, &mut it)?;
                 o.port = v.trim().parse::<u16>().map_err(|_| {
@@ -121,7 +134,7 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Command, S
             }
         }
     }
-    Ok(Command::Serve(o))
+    Ok(if training { Command::Training(o) } else { Command::Serve(o) })
 }
 
 #[cfg(test)]

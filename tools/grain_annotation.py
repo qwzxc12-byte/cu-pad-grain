@@ -1,0 +1,169 @@
+"""GPU assistance and transfer learning for the manual Cu annotation workspace."""
+import argparse
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+
+# The executable writes these bundled modules into a fresh private work directory.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import numpy as np
+from PIL import Image
+from skimage.morphology import skeletonize
+import torch
+from grain_nn import read_gray, labeled_region, label_boundaries, optional_mask, run_rust, save_checkpoint
+from grain_finetune_s4 import TUNABLE, objective, patch, restore
+from grain_zpr19 import GrainBoundaryDS, checkpoint_hash, load_model, network_scores
+
+
+def starting_model(base, head, device="cuda"):
+    if device == "cuda" and not torch.cuda.is_available():
+        raise RuntimeError("CUDA용 PyTorch와 GPU가 필요합니다.")
+    if checkpoint_hash(head) != "eb9ef57be2e73b2775633da50be9aab625beb4e8d663f1f7f8bef6e05800cad1":
+        raise ValueError("선정한 DS U-Net 보정 가중치의 지문이 다릅니다.")
+    adaptation = torch.load(head, weights_only=True, map_location="cpu")
+    if adaptation["base_sha256"] != checkpoint_hash(base) or adaptation["epoch"] != 6 or abs(adaptation["threshold"] - .65) > 1e-7:
+        raise ValueError("DS U-Net 기본 가중치와 합성 평가에 사용한 보정 가중치를 확인하세요.")
+    model = load_model(base, GrainBoundaryDS(), device=device)
+    restore(model, adaptation["weights"])
+    return model, float(adaptation["threshold"])
+
+
+def boundary_mask(model, gray, roi, threshold):
+    scores = network_scores(model, gray)
+    if not np.isfinite(scores).all():
+        raise ValueError("CNN 경계 점수를 계산할 수 없습니다.")
+    return skeletonize((scores >= threshold) & roi)
+
+
+def detect(args):
+    # Fix the initial weights and CUDA algorithm selection for repeated analyses.
+    import os
+    os.environ["CUBLAS_WORKSPACE_CONFIG"] = ":4096:8"
+    torch.manual_seed(20261201)
+    torch.backends.cudnn.benchmark = False
+    torch.use_deterministic_algorithms(True)
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    if args.detect == "ds_unet_initial":
+        model = GrainBoundaryDS().eval().to(device)
+    else:
+        model, _ = starting_model(args.base, args.head, device)
+    gray = read_gray(args.work/"contrast.pgm")
+    roi = np.fromfile(args.work/"roi.raw", dtype=np.uint8).reshape(gray.shape) != 0
+    boundary_mask(model, gray, roi, args.threshold).astype(np.uint8).tofile(args.work/"edges.raw")
+
+
+def propose(args):
+    model, threshold = starting_model(args.base, args.head)
+    work = args.work
+    run_rust(args.runner, "prepare", work, work/"prep")
+    gray = read_gray(work/"prep"/"contrast.pgm")
+    roi = read_gray(work/"roi.pgm") != 0
+    mask = boundary_mask(model, gray, roi, threshold)
+    Image.fromarray(mask.astype(np.uint8)*255).save(work/"edge.pgm")
+    run_rust(args.runner, "score", work, work/"proposal", "mask", work/"edge.pgm")
+
+
+def prepare_patches(args, rows, directory):
+    samples = []
+    has_boundary = False
+    for index, row in enumerate(rows):
+        gray = read_gray(args.run/row["id"]/"contrast.pgm")
+        roi, valid, ids = labeled_region(row)
+        if ids is None or gray.shape != roi.shape or not valid.any():
+            raise ValueError("유효한 Cu 영역과 grain 번호 지도가 필요합니다.")
+        target = label_boundaries(ids) & valid
+        weak = optional_mask(row["path"]/"weak.pgm", roi.shape) & target
+        has_boundary |= bool(target.any())
+        pad = [(0,max(0,128-n)) for n in gray.shape]
+        planes = [np.pad(gray,pad,mode="edge")] + [np.pad(v,pad) for v in (target,valid,weak)]
+        paths = [directory / f"{index}-{name}.npy" for name in ("planes", "weak", "target", "valid")]
+        np.save(paths[0], np.stack(planes), allow_pickle=False)
+        for path, mask in zip(paths[1:], (weak, target, valid), strict=True):
+            np.save(path, np.argwhere(mask).astype(np.int32), allow_pickle=False)
+        samples.append(paths)
+    if not has_boundary:
+        raise ValueError("학습 샘플에 확인한 grain 경계가 필요합니다.")
+    return samples
+
+
+def sample_patch(paths, index, rng):
+    planes, *centers = [np.load(path, mmap_mode="r", allow_pickle=False) for path in paths]
+    # Detach the small crop so the batch does not keep full image mappings open on Windows.
+    return patch((planes, centers), index, rng).copy()
+
+
+def train(args, rows, base, head, *, starting=None):
+    with TemporaryDirectory(prefix="ds-patches-", dir=args.run) as directory:
+        samples = prepare_patches(args, rows, Path(directory))
+        model, threshold = starting if starting is not None else starting_model(base, head)
+        return train_patches(args, samples, model, threshold)
+
+
+def train_patches(args, samples, model, threshold):
+    torch.manual_seed(args.seed)
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.benchmark = False
+    rng = np.random.default_rng(args.seed)
+    model.eval().requires_grad_(False)
+    for name in TUNABLE:
+        getattr(model, name).train().requires_grad_(True)
+    optimizer = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=.00025)
+    logits = {}
+    def capture(name):
+        def save(_, inputs, output):
+            logits[name] = output
+        return save
+    hooks = [getattr(model,n).register_forward_hook(capture(n)) for n in ("final_conv","sideout2","sideout3")]
+    history = []
+    batch_size = min(4,args.batch)
+    try:
+        for epoch in range(args.epochs):
+            order = rng.permutation(np.repeat(np.arange(len(samples)),8))
+            losses = []
+            for offset in range(0,len(order),batch_size):
+                batch = np.stack([sample_patch(samples[i],j,rng) for j,i in enumerate(order[offset:offset+batch_size])])
+                x, target, valid, weak = torch.from_numpy(batch).to("cuda",dtype=torch.float32).split(1,dim=1)
+                optimizer.zero_grad(set_to_none=True)
+                loss = objective(logits,model(x/255),target,valid,weak)
+                if not torch.isfinite(loss):
+                    raise ValueError("학습 손실이 유한하지 않습니다.")
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_([p for p in model.parameters() if p.requires_grad],5.)
+                optimizer.step()
+                losses.append(loss.detach().item())
+                logits.clear()
+            history.append(float(np.mean(losses)))
+            print(f"DS U-Net epoch {epoch+1}/{args.epochs} loss {history[-1]:.4f}",flush=True)
+    finally:
+        for hook in hooks:
+            hook.remove()
+    save_checkpoint(torch, {"architecture":"GrainBoundaryDS","state_dict":model.state_dict(),"loss":history,
+                "epochs":args.epochs,"seed":args.seed,"starting_threshold":threshold},args.run/"unet.pt")
+    return model.eval(), history
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser()
+    p.add_argument("--work", type=Path, required=True)
+    p.add_argument("--check", action="store_true")
+    p.add_argument("--detect", choices=("ds_unet_initial", "ds_unet_adapted"))
+    p.add_argument("--threshold", type=float)
+    for key in ("runner", "base", "head"):
+        p.add_argument("--"+key, type=Path)
+    a = p.parse_args()
+    if a.detect != "ds_unet_initial" and (a.base is None or a.head is None):
+        p.error("기본 가중치와 합성 학습 가중치가 필요합니다.")
+    if a.check:
+        model, threshold = starting_model(a.base, a.head)
+        scores = network_scores(model, np.zeros((32, 32), dtype=np.uint8))
+        if not np.isfinite(scores).all():
+            raise RuntimeError("GPU 추론 결과가 유한하지 않습니다.")
+        print(f"준비 완료 · {torch.cuda.get_device_name(0)} · PyTorch {torch.__version__} · DS.pt + best-head.pt · 문턱 {threshold}")
+    elif a.detect:
+        if a.threshold is None or not 0 <= a.threshold <= 1:
+            p.error("경계 점수 문턱은 0~1 사이여야 합니다.")
+        detect(a)
+    else:
+        if a.runner is None:
+            p.error("전처리 실행 파일이 필요합니다.")
+        propose(a)

@@ -20,6 +20,40 @@
 
 use pg_img::{Gray8, Image, Mask};
 
+/// 원본 ROI에서 구한 밝기 분포와 잡음으로 CLAHE 앞의 중심·배수를 정한다.
+pub fn stretch_parameters(
+    contrast: Option<(f64, f64)>, noise: Option<f64>, enlarged_weight: f64,
+) -> (f64, Option<(f64, f64)>) {
+    let mut factor = contrast_factor(contrast.map(|(spread, _)| spread), noise);
+    if factor < 1.0 && enlarged_weight > 0.0 {
+        factor = ((factor + enlarged_weight * (1.0 - factor)) * 20.0).round() / 20.0;
+    }
+    let stretch = contrast.filter(|_| factor != 1.0)
+        .map(|(_, mid)| ((mid / 4.0).round() * 4.0, 1.0 / factor));
+    (factor, stretch)
+}
+
+/// 경계 검출과 중간 영상 표시에 함께 쓰는 대비 보정 결과.
+pub fn prepare_image(
+    denoised: &Gray8, roi: &Mask, settings: &crate::Settings, stretch: Option<(f64, f64)>,
+) -> Result<Gray8, crate::PipelineError> {
+    if !denoised.same_size(roi) {
+        return Err(crate::PipelineError::SizeMismatch {
+            what: "대비 보정 ROI", expected: (denoised.w, denoised.h), actual: (roi.w, roi.h),
+        });
+    }
+    if roi.w.checked_mul(roi.h) != Some(roi.data.len()) {
+        return Err(crate::PipelineError::BadImage { w: roi.w, h: roi.h, len: roi.data.len() });
+    }
+    let (nx, ny) = settings.clahe_tiles(denoised.w, denoised.h);
+    let stretched = stretch.map(|(center, gain)| stretch_about(denoised, center, gain));
+    let mut output = pg_edge::clahe(stretched.as_ref().unwrap_or(denoised), settings.clahe_clip_limit, nx, ny)?;
+    if settings.enhance_weak_steps {
+        crate::weak_steps::enhance(&mut output, roi);
+    }
+    Ok(output)
+}
+
 /// 대비 맞춤의 기준 퍼짐(DN). 설정의 DN 문턱은 분석 영역의 밝기 퍼짐이 이 값인 영상을 기준으로 적는다.
 ///
 /// 단위를 정하는 값이다: 이 값을 바꾸면 같은 뜻의 설정값이 같은 비율로 바뀔 뿐이다. 0~255의 절반인 128로 두었다.

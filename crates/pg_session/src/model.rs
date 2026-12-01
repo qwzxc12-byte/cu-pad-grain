@@ -4,6 +4,47 @@ use pg_input::Case;
 
 use crate::clock::Timestamp;
 
+/// 분석 화면에서 CASE별로 고르는 경계 검출 전 대비 보정.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ContrastProfile {
+    #[default]
+    Standard,
+    Local,
+    WeakSteps,
+}
+
+impl ContrastProfile {
+    pub const ALL: [Self; 3] = [Self::Standard, Self::Local, Self::WeakSteps];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::Local => "local_clahe",
+            Self::WeakSteps => "weak_steps",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Standard => "기본 CLAHE",
+            Self::Local => "작은 타일 CLAHE",
+            Self::WeakSteps => "작은 타일 CLAHE + 약한 단차 강조",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|profile| profile.id() == id)
+    }
+
+    pub(crate) fn apply(self, settings: &mut pg_pipeline::Settings) {
+        if self != Self::Standard {
+            settings.clahe_tile_px = 64;
+            settings.clahe_clip_limit = 1.0;
+            settings.enhance_weak_steps = self == Self::WeakSteps;
+        }
+    }
+}
+
 /// 세션 단계. 화면 단계는 넷(1 입력 → 2 ROI 확인 → 3 결과 → 4 보고서)이고, 4 보고서는 3 결과 단계에서 연다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Stage {

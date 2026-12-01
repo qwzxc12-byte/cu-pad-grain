@@ -11,7 +11,7 @@
 //! | 분석 영역: Cu 자동 ROI | 없음(세션이 분석 영역을 정할 때 읽는다. 영역이 바뀌면 영역에 기대는 단계가 다시 돈다) |
 //! | 커튼 줄무늬 제거, 줄무늬 폭·길이 | S1 줄무늬 줄이기 |
 //! | 잡음 제거 세기, template·search 창 | S2 non-local means |
-//! | CLAHE clip limit, 타일 크기 | S3 대비 보정 |
+//! | CLAHE clip limit, 타일 크기, 약한 밝기 단차 강조 | S3 대비 보정 |
 //! | 경계 민감도, Canny 문턱, L2 | S4 Canny |
 //! | 최소 grain 크기, 약한 경계 합치기, 틈 메우기, 씨앗 깊이, 쌍정 띠 | S5 영역 나누기 |
 //! | 시험선 수, 최소 구간 길이, 최소 다리 폭, 걸친 grain 최소 깊이 | S6 측정 |
@@ -37,6 +37,7 @@
 //! `pg_eval`의 `grain_table` 예제로 다시 볼 수 있다. 실제 회사 이미지로 확인되기 전까지는 잠정값이다.
 
 use pg_base::{JsonError, Obj, Value};
+use crate::EdgeMethod;
 use pg_edge::thresholds_from_sensitivity;
 use pg_filter::{DestripeMethod, DestripeParams};
 use pg_segment::SegmentParams;
@@ -64,6 +65,8 @@ pub struct Settings {
     pub denoise_h: f64,
     /// 경계 민감도(0~100). Canny 두 문턱을 정한 비율로 함께 움직인다(`pg_edge::thresholds_from_sensitivity`).
     pub edge_sensitivity: f64,
+    /// 대비 보정 영상에서 경계 후보를 찾는 방법.
+    pub edge_method: EdgeMethod,
     /// 최소 grain 크기(화소 넓이). 이보다 작은 영역은 이웃에 합친다. 0과 1은 합치지 않음.
     pub min_grain_area_px: u32,
     /// 약한 경계 합치기(켬/끔).
@@ -79,6 +82,8 @@ pub struct Settings {
     pub clahe_clip_limit: f64,
     /// CLAHE 타일 한 변의 크기(화소). 타일 수는 [`Settings::clahe_tiles`]의 규칙으로 영상 크기에서 정한다.
     pub clahe_tile_px: u32,
+    /// ROI에서 반복되는 약한 밝기 단차에 출력 명암을 더 배정한다.
+    pub enhance_weak_steps: bool,
     /// Canny 낮은 문턱의 직접 지정값. `None`이면 경계 민감도에서 정한다.
     pub canny_low: Option<f64>,
     /// Canny 높은 문턱의 직접 지정값. `None`이면 경계 민감도에서 정한다.
@@ -146,6 +151,7 @@ impl Default for Settings {
             // grain 안 밝기 얼룩까지 경계로 잡았다. 합성 보통·열화 이미지(밝기 차 몇 DN의 경계를 일부러 넣은 것)의
             // 평균 절편 오차는 이 값에서 커진다(docs/경계인식-기준마스크-시험.md).
             edge_sensitivity: 40.0,
+            edge_method: EdgeMethod::Canny,
             min_grain_area_px: seg.min_area_px,
             merge_weak: seg.merge_weak,
             destripe_strength: 1.0,
@@ -153,6 +159,7 @@ impl Default for Settings {
             nlm_search_window: 21,
             clahe_clip_limit: 2.0,
             clahe_tile_px: 256,
+            enhance_weak_steps: false,
             canny_low: None,
             canny_high: None,
             canny_l2: false,
@@ -195,6 +202,7 @@ fn f32_as_written(v: f32) -> f64 {
 /// 설정값의 종류.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingKind {
+    EdgeMethod,
     /// 켬/끔.
     Bool,
     /// 0 이상의 정수.
@@ -209,6 +217,7 @@ impl SettingKind {
     /// 영문 이름(JSON 표에 쓴다).
     pub fn as_str(self) -> &'static str {
         match self {
+            SettingKind::EdgeMethod => "edge_method",
             SettingKind::Bool => "bool",
             SettingKind::Int => "int",
             SettingKind::Num => "number",
@@ -239,6 +248,7 @@ impl Tier {
 /// 설정값 하나.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SettingValue {
+    EdgeMethod(EdgeMethod),
     /// 켬/끔.
     Bool(bool),
     /// 정수.
@@ -253,6 +263,7 @@ impl SettingValue {
     /// 값의 종류.
     pub fn kind(&self) -> SettingKind {
         match self {
+            SettingValue::EdgeMethod(_) => SettingKind::EdgeMethod,
             SettingValue::Bool(_) => SettingKind::Bool,
             SettingValue::Int(_) => SettingKind::Int,
             SettingValue::Num(_) => SettingKind::Num,
@@ -263,6 +274,7 @@ impl SettingValue {
     /// 화면·보고서에 보일 글자. 켬/끔, 정수, 실수(다시 읽으면 같은 값이 되는 가장 짧은 표기), 자동.
     pub fn display(&self) -> String {
         match *self {
+            SettingValue::EdgeMethod(m) => m.label().into(),
             SettingValue::Bool(true) => "켬".to_string(),
             SettingValue::Bool(false) => "끔".to_string(),
             SettingValue::Int(v) => v.to_string(),
@@ -274,6 +286,7 @@ impl SettingValue {
     /// JSON 값.
     pub fn to_json(&self) -> Value {
         match *self {
+            SettingValue::EdgeMethod(m) => Value::from(m.id()),
             SettingValue::Bool(v) => Value::Bool(v),
             SettingValue::Int(v) => Value::from(v),
             SettingValue::Num(v) => Value::Num(v),
@@ -386,6 +399,7 @@ impl fmt::Display for SettingsError {
                 expected,
             } => {
                 let what = match expected {
+                    SettingKind::EdgeMethod => "지원하는 경계 검출 방법 이름",
                     SettingKind::Bool => "true 또는 false",
                     SettingKind::Int => "0 이상의 정수",
                     SettingKind::Num => "수",
@@ -586,6 +600,18 @@ static DEFS: &[Def] = &[
         1.0
     ),
     // ---- 고급 ----
+    def_bool!(
+        "enhance_weak_steps", enhance_weak_steps, Advanced,
+        "약한 밝기 단차 강조",
+        "ROI에서 양쪽 밝기가 일정하고 차이가 작은 구간을 찾아 경계 검출 전 명암을 더 벌립니다."
+    ),
+    Def {
+        key: "edge_method", name: "경계 검출 방법",
+        description: "대비 보정 영상에서 Watershed에 전달할 경계 후보를 찾는 방법입니다.",
+        unit: "", kind: SettingKind::EdgeMethod, tier: Advanced, min: 0.0, max: 0.0,
+        get: |s| SettingValue::EdgeMethod(s.edge_method),
+        set: |s, v| { if let SettingValue::EdgeMethod(m) = v { s.edge_method = m; } },
+    },
     def_int!(
         "nlm_template_window",
         nlm_template_window,
@@ -870,7 +896,7 @@ fn check_value(def: &Def, value: SettingValue) -> Result<(), SettingsError> {
         });
     }
     let x = match value {
-        SettingValue::Bool(_) | SettingValue::OptNum(None) => return Ok(()),
+        SettingValue::EdgeMethod(_) | SettingValue::Bool(_) | SettingValue::OptNum(None) => return Ok(()),
         SettingValue::Int(i) => f64::from(i),
         SettingValue::Num(x) | SettingValue::OptNum(Some(x)) => x,
     };
@@ -896,6 +922,7 @@ fn value_from_json(def: &Def, v: &Value) -> Result<SettingValue, SettingsError> 
         expected: def.kind,
     };
     match def.kind {
+        SettingKind::EdgeMethod => v.as_str().and_then(EdgeMethod::from_id).map(SettingValue::EdgeMethod).ok_or_else(wrong),
         SettingKind::Bool => v.as_bool().map(SettingValue::Bool).ok_or_else(wrong),
         SettingKind::Int => {
             let x = v.as_f64().ok_or_else(wrong)?;
@@ -1110,6 +1137,12 @@ impl Settings {
         let mut f = Fingerprinter::new();
         f.str("pg_pipeline.settings").u64(u64::from(SCHEMA_VERSION));
         for def in DEFS {
+            // Canny 설정의 지문은 검출 방법을 추가하기 전 버전과 같게 유지한다.
+            if (def.key == "edge_method" && self.edge_method == EdgeMethod::Canny)
+                || (def.key == "enhance_weak_steps" && !self.enhance_weak_steps)
+            {
+                continue;
+            }
             f.str(def.key);
             hash_value(&mut f, (def.get)(self));
         }
@@ -1208,6 +1241,7 @@ impl Settings {
 fn same_value(a: SettingValue, b: SettingValue) -> bool {
     let num = |x: f64, y: f64| x == y || (x.is_nan() && y.is_nan()) || x.to_bits() == y.to_bits();
     match (a, b) {
+        (SettingValue::EdgeMethod(x), SettingValue::EdgeMethod(y)) => x == y,
         (SettingValue::Bool(x), SettingValue::Bool(y)) => x == y,
         (SettingValue::Int(x), SettingValue::Int(y)) => x == y,
         (SettingValue::Num(x), SettingValue::Num(y)) => num(x, y),
@@ -1219,6 +1253,7 @@ fn same_value(a: SettingValue, b: SettingValue) -> bool {
 
 fn hash_value(f: &mut Fingerprinter, v: SettingValue) {
     match v {
+        SettingValue::EdgeMethod(m) => { f.str(m.id()); }
         SettingValue::Bool(b) => {
             f.bool(b);
         }

@@ -10,7 +10,7 @@ import { icon } from "../lib/icons.js";
 import { errorText } from "../lib/api.js";
 import { createImageCache, loadImage } from "./shared/images.js";
 import { openRoiTune } from "./shared/roi-tune.js";
-import { sensitivityControls } from "./shared/edge-sensitivity.js";
+import { analysisPlan } from "./shared/edge-sensitivity.js";
 
 export const title = "2 ROI 확인";
 export const help = [
@@ -18,6 +18,7 @@ export const help = [
         title: "2 ROI 확인",
         items: [
             "작은 그림의 하늘색 선이 프로그램이 찾은 분석 영역(ROI)입니다. 분홍 선은 접합선, 주황·빨강은 void입니다.",
+            "결정립 경계 분석 설정에서 CASE별 검출 방법, 명암 대비 보정, 민감도를 고른 뒤 [분석 시작]을 누릅니다.",
             "'확인 필요' 표시가 있는 그림을 눌러 맞는지 보고, 맞으면 [완료]를 누릅니다.",
             "접합선이 '후보(확인 안 함)'이면, 맞을 때 [이 후보 그대로 사용](또는 Enter)을 누릅니다. 선은 움직이지 않습니다. 틀리면 선을 끌어 옮깁니다.",
             "ROI가 틀리면 꼭짓점을 끌거나 [ROI 다시 그리기]로 새로 그립니다. 접합선은 선을 끌어 옮깁니다.",
@@ -57,18 +58,25 @@ export function unmount() {
 function build() {
     const { ui } = S.ctx;
     S.mainBtn = ui.button("분석 시작", () => startAnalysis(), { kind: "primary", size: "big", icon: "arrowRight" });
-    S.sensitivity = sensitivityControls(S.ctx);
+    S.plan = analysisPlan(S.ctx, () => updateStartButton(S.ctx.store.get()));
+    S.plan.el.append(h("div", { class: "roi-plan-actions" }, S.mainBtn));
     S.head = ui.screenHeader({
         title: "2 ROI 확인",
-        lead: "프로그램이 찾은 분석 영역(ROI)입니다. 틀린 이미지만 눌러 고친 뒤 오른쪽 단추를 누르세요.",
-        actions: [S.sensitivity.el, S.mainBtn]
+        lead: "이미지를 눌러 분석 영역을 확인하고, CASE별로 결정립 경계를 찾을 방법을 선택하세요."
     });
     S.lockBox = h("div");
     S.summary = h("div", { class: "roi-summary" });
     S.grid = h("div", { class: "roi-grid" });
     S.gridBox = h("div", { class: "roi-gridbox" }, S.summary, S.grid);
     S.editBox = h("div", { class: "roi-edit", hidden: true });
-    S.root.append(S.head, S.lockBox, S.gridBox, S.editBox);
+    S.root.append(S.head, S.lockBox, S.plan.el, S.gridBox, S.editBox);
+}
+
+function updateStartButton(view) {
+    const next = view.next || {};
+    const changed = S.plan.changes(view.edge_sensitivity).length > 0;
+    S.mainBtn.disabled = S.starting || next.can === false;
+    S.mainBtn.querySelector("span").textContent = changed ? "선택한 설정으로 분석 시작" : next.label || "분석 시작";
 }
 
 function images(v) {
@@ -88,12 +96,9 @@ function paint(v) {
             actions: [ui.button("ROI 고치기", () => moveBackToRoi())]
         }));
     }
-    const n = v.next || {};
-    S.mainBtn.hidden = !inRoi || !!S.editRef;
-    S.sensitivity.el.hidden = S.mainBtn.hidden;
-    S.sensitivity.update(v);
-    S.mainBtn.disabled = n.can === false;
-    S.mainBtn.querySelector("span").textContent = n.label || "분석 시작";
+    S.plan.el.hidden = !inRoi || !!S.editRef;
+    S.plan.update(v.edge_sensitivity);
+    updateStartButton(v);
     paintSummary(v);
     paintGrid(v, inRoi);
     if (S.editRef) {
@@ -226,8 +231,7 @@ async function openEdit(ref) {
     S.editRef = ref;
     const my = ++S.editToken;
     S.gridBox.hidden = true;
-    S.mainBtn.hidden = true;
-    S.sensitivity.el.hidden = true;
+    S.plan.el.hidden = true;
     S.editBox.hidden = false;
     clear(S.editBox);
 
@@ -588,7 +592,8 @@ async function findRoiSettings() {
 // ── [분석 시작] ──
 async function startAnalysis() {
     if (!S || S.starting) return;
-    const { ui, api, store } = S.ctx;
+    const state = S;
+    const { ui, api, store } = state.ctx;
     const v = store.get() || {};
     const sm = v.summary || {};
     const n = v.next || {};
@@ -596,14 +601,15 @@ async function startAnalysis() {
         ui.toast.info((n.reasons || []).join(" ") || "아직 분석을 시작할 수 없습니다.");
         return;
     }
-    if (n.action !== "results" && sm.to_check > 0) {
+    const changes = state.plan.changes(v.edge_sensitivity);
+    if ((n.action !== "results" || changes.length) && sm.to_check > 0) {
         const pick = await ui.dialog.open({
             title: "확인하지 않은 이미지가 있습니다",
             body: [h("p", { text: "확인하지 않은 이미지 " + sm.to_check + "장이 있습니다. 자동 값으로 분석할까요?" }),
                 h("p", { class: "ui-muted", text: "보고서에는 '확인 안 함'으로 남습니다." })],
             actions: [{ label: "확인하기", value: "check", kind: "quiet" }, { label: "그대로 분석", value: "go", kind: "primary" }]
         });
-        if (!S) return;
+        if (S !== state) return;
         if (pick === "check") {
             const first = images(store.get() || {}).find((im) => im.needs_check && !im.excluded);
             if (first) openEdit(first.ref);
@@ -612,18 +618,32 @@ async function startAnalysis() {
         if (pick !== "go") return;
     }
     S.starting = true;
+    state.plan.setBusy(true);
+    updateStartButton(v);
     S.ctx.setBusy("분석을 시작하는 중입니다…");
+    let savingCase = null;
     try {
+        for (const draft of changes) {
+            savingCase = draft.case;
+            const saved = await api.post("/api/settings/edge-sensitivity", draft);
+            store.set(saved.view);
+            if (S !== state) return;
+        }
+        savingCase = null;
         const r = await api.post("/api/stage", { to: "results" });
         if (r && r.view) store.set(r.view);
-        await S.ctx.go("results");
+        if (S === state) await state.ctx.go("results");
     } catch (err) {
-        if (S) ui.toast.error(err);
-    } finally {
-        if (S) {
-            S.starting = false;
-            S.ctx.setBusy(null);
+        if (S === state) {
+            state.plan.setBusy(false);
+            if (savingCase) state.plan.showError(savingCase, errorText(err));
+            else ui.toast.error(err);
         }
+    } finally {
+        state.starting = false;
+        state.plan.setBusy(false);
+        state.ctx.setBusy(null);
+        if (S === state) updateStartButton(store.get());
     }
 }
 

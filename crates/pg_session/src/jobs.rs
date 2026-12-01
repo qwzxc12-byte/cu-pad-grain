@@ -26,6 +26,7 @@ use crate::session::{Running, Session};
 
 /// 이미지 한 장의 분석 입력.
 pub(crate) struct JobSpec {
+    ds_detector: Option<Arc<pg_pipeline::pipeline::DsDetector>>,
     pub(crate) key: String,
     pub(crate) settings: Settings,
     pub(crate) outline: Polygon,
@@ -123,7 +124,11 @@ fn run_analysis(
         cancel: Some(cancel),
         progress: Some(&mut on_stage),
     };
-    match pg_pipeline::analyze(&input, cache, &mut opts) {
+    let analysis = match spec.ds_detector.as_deref() {
+        Some(detector) => pg_pipeline::pipeline::analyze_with_ds_detector(&input, cache, &mut opts, detector),
+        None => pg_pipeline::analyze(&input, cache, &mut opts),
+    };
+    match analysis {
         Ok(a) => Ok(Ok(a)),
         Err(pg_pipeline::PipelineError::Cancelled) => Ok(Err(())),
         Err(e) => Err(e.to_string()),
@@ -225,7 +230,8 @@ impl Session {
     /// 모든 CASE에서 Watershed 영역을 유지한 라벨로 경계를 그리고 측정한다.
     pub fn settings(&self, case: Case) -> Settings {
         let defaults = Settings::default();
-        Settings {
+        let mut settings = Settings {
+            edge_method: self.edge_methods.get(&case).copied().unwrap_or_default(),
             edge_sensitivity: self.edge_sensitivity.get(&case)
                 .map_or(defaults.edge_sensitivity, |&v| f64::from(v)),
             restore_enclosed_pieces: false,
@@ -233,7 +239,9 @@ impl Session {
             min_grain_area_px: 0,
             min_grain_area_pct: 0.0,
             ..defaults
-        }
+        };
+        self.contrast_profile(case).apply(&mut settings);
+        settings
     }
 
     /// CASE의 분석 2 이미지들 가운데 가장 큰 가로 화소 크기(최소 다리 폭을 정하는 데 쓴다).
@@ -271,6 +279,7 @@ impl Session {
         };
         let vk = e.void_key();
         Ok(JobSpec {
+            ds_detector: self.ds_detector.clone(),
             key: key_of(e, &settings, outline, bond, vk.as_deref(), px, gm),
             settings,
             outline: outline.clone(),

@@ -393,14 +393,27 @@ impl Session {
 
     pub(crate) fn sensitivity_json(&self) -> Value {
         let mut cases = Obj::new();
+        let mut methods = Obj::new();
+        let mut contrasts = Obj::new();
         for case in [Case::Case1, Case::Case2] {
             if self.images.values().any(|e| e.analyzable() && e.case() == Some(case)) {
-                cases.set(case.id(), self.settings(case).edge_sensitivity);
+                let settings = self.settings(case);
+                cases.set(case.id(), settings.edge_sensitivity);
+                methods.set(case.id(), settings.edge_method.id());
+                contrasts.set(case.id(), self.contrast_profile(case).id());
             }
         }
         Obj::new()
             .put("default", pg_pipeline::Settings::default().edge_sensitivity)
             .put("cases", cases.build())
+            .put("methods", methods.build())
+            .put("contrasts", contrasts.build())
+            .put("contrast_choices", Value::Arr(crate::ContrastProfile::ALL.iter().map(|p|
+                Obj::new().put("value", p.id()).put("label", p.label()).build()
+            ).collect()))
+            .put("choices", Value::Arr(pg_pipeline::EdgeMethod::ALL.iter().map(|m|
+                Obj::new().put("value", m.id()).put("label", m.label()).build()
+            ).collect()))
             .build()
     }
 

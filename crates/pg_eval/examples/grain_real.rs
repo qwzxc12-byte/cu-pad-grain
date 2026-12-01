@@ -33,6 +33,7 @@ fn run(args: &[String]) -> Result<(), String> {
             SettingKind::Bool => SettingValue::Bool(v == "1" || v == "true"),
             SettingKind::Int => SettingValue::Int(v.parse().map_err(|_| bad())?),
             SettingKind::Num => SettingValue::Num(v.parse().map_err(|_| bad())?),
+            SettingKind::EdgeMethod => SettingValue::EdgeMethod(pg_pipeline::EdgeMethod::from_id(v).ok_or_else(bad)?),
             SettingKind::OptNum => SettingValue::OptNum(v.parse().ok()),
         };
         settings.set(k, value).map_err(|e| e.to_string())?;

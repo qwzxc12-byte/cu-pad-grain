@@ -4,6 +4,7 @@
 //! 서버의 Host·Origin·세션 토큰 검사는 pg_httpd가 핸들러에 넘기기 전에 한다.
 
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use pg_base::{Obj, Value};
 use pg_httpd::{Handler, Method, Request, Response, ShutdownHandle, percent_decode};
@@ -40,6 +41,8 @@ pub struct App {
     roi_file: Option<std::path::PathBuf>,
     /// ROI 설정 찾기.
     tuner: Tuner,
+    training: Arc<crate::gpu_training::GpuTraining>,
+    original: std::sync::Mutex<Option<std::sync::Arc<pg_session::training::TrainingImage>>>,
 }
 
 fn err_resp(e: &SessionError) -> Response {
@@ -202,6 +205,12 @@ impl App {
         ui: UiSource,
         version: &str,
     ) -> App {
+        let training = Arc::new(crate::gpu_training::GpuTraining::default());
+        let inference = Arc::clone(&training);
+        handle.lock().set_ds_detector(Arc::new(move |method, image, roi, cutoff| {
+            inference.boundaries(method, (image.w, image.h), &image.data, &roi.data, cutoff)
+                .map_err(|err| err.message)
+        }));
         App {
             handle,
             seq: AtomicU64::new(1),
@@ -211,6 +220,8 @@ impl App {
             version: version.to_string(),
             roi_file: None,
             tuner: Tuner::default(),
+            training,
+            original: Default::default(),
         }
     }
 
@@ -435,13 +446,39 @@ impl App {
             .with_header("X-File-Name", &pg_httpd::percent_encode(&name)))
     }
 
+    fn original(&self, reference: &str) -> SessionResult<std::sync::Arc<pg_session::training::TrainingImage>> {
+        self.original.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+            .filter(|image| image.reference() == reference).cloned()
+            .ok_or_else(|| bad("다른 원본이 열렸습니다. 이 파일을 다시 선택하세요."))
+    }
+
+    fn training_sample(&self, req: &Request) -> SessionResult<Response> {
+        let reference = req.query_get("ref").ok_or_else(|| bad("이미지를 선택하세요."))?;
+        let coordinate = |name| req.query_get(name).and_then(|s| s.parse::<usize>().ok())
+            .ok_or_else(|| bad("검토 범위의 좌표와 크기를 확인하세요."));
+        let bounds = [coordinate("x")?, coordinate("y")?, coordinate("w")?, coordinate("h")?];
+        let image = if reference.starts_with("raw-") { self.original(reference)? }
+            else { std::sync::Arc::new(self.handle.lock().training_image(reference)?) };
+        if req.method == Method::Post {
+            Ok(Response::bytes("application/zip", image.archive(bounds, &req.body)?))
+        } else {
+            Ok(Response::bytes("application/octet-stream", image.pixels(bounds)?))
+        }
+    }
+
     fn get_api(&self, req: &Request) -> SessionResult<Response> {
         let q = |k: &str| req.query_get(k).map(str::to_string);
         let s = || self.handle.lock();
         match req.path.as_str() {
             "/api/view" => Ok(ok_json(self.view())),
+            "/api/learning/status" => self.training.status().map(ok_json),
+            "/api/learning/model" => Ok(Response::bytes("application/octet-stream",self.training.checkpoint(req.query_get("id"))?)
+                .with_header("Content-Disposition","attachment; filename=\"unet.pt\"")),
+            "/api/learning/overlay" => Ok(Response::bytes("image/png",self.training.overlay(req.query_get("id"))?)),
             "/api/roi/tune" => Ok(ok_json(self.tuner.to_json())),
             "/api/results" => s().results().map(ok_json),
+            "/api/training/sample" => self.training_sample(req),
+            "/api/annotation/overview" => Ok(picture_response(&self.original(req.query_get("ref").unwrap_or(""))?.overview()?)),
             "/api/image" => {
                 let r = q("ref").ok_or_else(|| bad("'ref'를 주세요."))?;
                 let kind = PictureKind::parse(&q("kind").unwrap_or_else(|| "base".into()))?;
@@ -481,6 +518,19 @@ impl App {
     fn post_api(&self, req: &mut Request) -> SessionResult<Value> {
         let path = req.path.clone();
         match path.as_str() {
+            "/api/annotation/original" | "/api/annotation/example" => {
+                let (name,bytes) = if path == "/api/annotation/example" {
+                    // Practice images 0..=2 differ in their original, so training and validation can use different ones.
+                    let index = body_json(req)?.get("index").and_then(Value::as_u64).unwrap_or(0).min(2);
+                    pg_session::example::example_tiff(0,index as usize)?
+                } else { (header_text(req,"X-File-Name")?,std::mem::take(&mut req.body)) };
+                let file = name.rsplit(['/', '\\']).next().unwrap_or("image.tif");
+                let image = pg_session::training::TrainingImage::from_original(&bytes,file,&self.version)?;
+                let descriptor = image.descriptor();
+                *self.original.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::sync::Arc::new(image));
+                return Ok(descriptor);
+            }
+            "/api/learning/start" => return self.training.start(&req.body),
             "/api/upload" => return self.upload(req),
             "/api/example" => return self.example(),
             "/api/roi/tune" => return self.tune_start(),
@@ -508,7 +558,18 @@ impl App {
                 "/api/settings/edge-sensitivity" => {
                     let case = Case::from_id(&req_str(&v, "case")?)
                         .ok_or_else(|| bad("'case'는 case1 또는 case2여야 합니다."))?;
-                    s.set_edge_sensitivity(case, req_num(&v, "value")?)?;
+                    let method = opt_str(&v, "method")?
+                        .map(|id| pg_session::EdgeMethod::from_id(&id)
+                            .ok_or_else(|| bad("지원하지 않는 경계 검출 방법입니다.")))
+                        .transpose()?;
+                    if let Some(method) = method {
+                        crate::gpu_training::check_edge_method(method)?;
+                    }
+                    let contrast = opt_str(&v, "contrast")?
+                        .map(|id| pg_session::ContrastProfile::from_id(&id)
+                            .ok_or_else(|| bad("지원하지 않는 대비 보정 방법입니다.")))
+                        .transpose()?;
+                    s.set_boundary_settings(case, req_num(&v, "value")?, method, contrast)?;
                 }
                 "/api/image/remove" => s.remove_image(&req_str(&v, "ref")?)?,
                 "/api/setup" => {
@@ -637,6 +698,14 @@ impl App {
         let result = match (req.method, is_api) {
             (Method::Get | Method::Head, false) => return self.static_file(&req.path),
             (Method::Get | Method::Head, true) => self.get_api(&req),
+            (Method::Post, true) if req.path == "/api/training/sample" => self.training_sample(&req),
+            (Method::Post, true) if req.path == "/api/annotation/cnn" => {
+                let scale = |key| req.query_get(key).and_then(|s| s.parse::<f64>().ok())
+                    .filter(|n| n.is_finite() && *n > 0. && *n <= 1e6);
+                self.training.cnn(&req.body, scale("w"), scale("h")).map(|data| Response::bytes("application/octet-stream",data))
+            }
+            (Method::Post, true) if req.path == "/api/annotation/dataset" =>
+                crate::gpu_training::dataset_archive(&req.body).map(|b| Response::bytes("application/zip",b)),
             (Method::Post, true) => {
                 let r = self.post_api(&mut req).map(ok_json);
                 self.handle.notify();

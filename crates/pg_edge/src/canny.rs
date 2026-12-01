@@ -62,6 +62,25 @@ const MAP_EDGE_MIN: u8 = 2;
 ///   유한한 문턱을 "아주 큰 문턱"으로 다뤄 경계가 하나도 나오지 않는다.)
 /// - 영상이 너무 커서 테두리를 붙인 지도의 크기를 셀 수 없으면 [`EdgeError::TooLarge`].
 pub fn canny(src: &Gray8, low: f64, high: f64, l2_gradient: bool) -> Result<Mask, EdgeError> {
+    gradient_edges(src, low, high, l2_gradient, GradientOperator::Sobel)
+}
+
+/// 기울기 방향의 비최대 억제와 이력 문턱에 전달할 응답.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum GradientOperator {
+    Sobel,
+    Scharr,
+    Farid,
+    Morphological,
+}
+
+pub fn gradient_edges(
+    src: &Gray8,
+    low: f64,
+    high: f64,
+    l2_gradient: bool,
+    operator: GradientOperator,
+) -> Result<Mask, EdgeError> {
     check_image(src)?;
     let (low, high) = integer_thresholds(low, high, l2_gradient)?;
     let (w, h) = (src.w, src.h);
@@ -73,7 +92,7 @@ pub fn canny(src: &Gray8, low: f64, high: f64, l2_gradient: bool) -> Result<Mask
         .ok_or(EdgeError::TooLarge)?;
     let mut map = vec![MAP_NOT_EDGE; map_len];
 
-    suppress_non_maxima(src, low, high, l2_gradient, map_w, &mut map);
+    suppress_non_maxima(src, low, high, l2_gradient, operator, map_w, &mut map);
     link_edges(&mut map, map_w, w, h);
 
     let mut out = vec![0u8; src.data.len()];
@@ -116,6 +135,7 @@ fn suppress_non_maxima(
     low: i32,
     high: i32,
     l2_gradient: bool,
+    operator: GradientOperator,
     map_w: usize,
     map: &mut [u8],
 ) {
@@ -134,29 +154,53 @@ fn suppress_non_maxima(
     let mut mag_next = vec![0i32; map_w];
 
     // 맨 위 행: 위쪽 이웃은 자기 자신(복제), 아래쪽 이웃은 1번 행(높이가 1이면 자기 자신).
-    let second = src.row((h - 1).min(1));
-    sobel_row(
-        src.row(0),
-        src.row(0),
-        second,
-        &mut scratch,
-        &mut dx_cur,
-        &mut dy_cur,
-    );
-    magnitude_row(&dx_cur, &dy_cur, &mut mag_cur[1..=w]);
-
+    let mut response_row = |y: usize, dx: &mut [i16], dy: &mut [i16], mag: &mut [i32]| {
+        let above = src.row(y.saturating_sub(1));
+        let row = src.row(y);
+        let below = src.row((y + 1).min(h - 1));
+        match operator {
+            GradientOperator::Sobel | GradientOperator::Morphological => {
+                sobel_row(above, row, below, &mut scratch, dx, dy);
+            }
+            GradientOperator::Scharr => {
+                for x in 0..w {
+                    let l = x.saturating_sub(1);
+                    let r = (x + 1).min(w - 1);
+                    let diff = |a: u8, b: u8| i16::from(a) - i16::from(b);
+                    // 계단 응답을 기존 Sobel의 단위로 맞춘다.
+                    dx[x] = (3 * (diff(above[r], above[l]) + diff(below[r], below[l]))
+                        + 10 * diff(row[r], row[l]))
+                        / 4;
+                    dy[x] = (3 * (diff(below[l], above[l]) + diff(below[r], above[r]))
+                        + 10 * diff(below[x], above[x]))
+                        / 4;
+                }
+            }
+            GradientOperator::Farid => farid_row(src, y, dx, dy),
+        }
+        if operator == GradientOperator::Morphological {
+            for (x, strength) in mag.iter_mut().enumerate() {
+                let l = x.saturating_sub(1);
+                let r = (x + 1).min(w - 1);
+                let (mut min, mut max) = (255, 0);
+                for v in [&above[l..=r], &row[l..=r], &below[l..=r]]
+                    .into_iter()
+                    .flatten()
+                {
+                    min = min.min(*v);
+                    max = max.max(*v);
+                }
+                let range = 4 * i32::from(max - min);
+                *strength = if l2_gradient { range * range } else { range };
+            }
+        } else {
+            magnitude_row(dx, dy, mag);
+        }
+    };
+    response_row(0, &mut dx_cur, &mut dy_cur, &mut mag_cur[1..=w]);
     for (y, map_row) in map.chunks_exact_mut(map_w).skip(1).take(h).enumerate() {
         if y + 1 < h {
-            let below = src.row((y + 2).min(h - 1));
-            sobel_row(
-                src.row(y),
-                src.row(y + 1),
-                below,
-                &mut scratch,
-                &mut dx_next,
-                &mut dy_next,
-            );
-            magnitude_row(&dx_next, &dy_next, &mut mag_next[1..=w]);
+            response_row(y + 1, &mut dx_next, &mut dy_next, &mut mag_next[1..=w]);
         } else {
             // 맨 아래 행의 아래쪽 이웃은 0이다.
             mag_next.fill(0);
@@ -172,6 +216,31 @@ fn suppress_non_maxima(
         std::mem::swap(&mut mag_cur, &mut mag_next);
         std::mem::swap(&mut dx_cur, &mut dx_next);
         std::mem::swap(&mut dy_cur, &mut dy_next);
+    }
+}
+
+/// Farid–Simoncelli (2004), 표 I의 5탭 평활·미분 필터. Sobel과 같은 선형 램프 단위로 환산한다.
+fn farid_row(src: &Gray8, y: usize, dx: &mut [i16], dy: &mut [i16]) {
+    const P: [f64; 5] = [0.037659, 0.249153, 0.426375, 0.249153, 0.037659];
+    const D: [f64; 5] = [-0.109604, -0.276691, 0.0, 0.276691, 0.109604];
+    let rows =
+        std::array::from_fn::<_, 5, _>(|i| src.row((y + i).saturating_sub(2).min(src.h - 1)));
+    for x in 0..src.w {
+        let mut gx = 0.0;
+        let mut gy = 0.0;
+        for (j, row) in rows.iter().enumerate() {
+            let mut smooth = 0.0;
+            let mut deriv = 0.0;
+            for i in 0..5 {
+                let v = f64::from(row[(x + i).saturating_sub(2).min(src.w - 1)]);
+                smooth += P[i] * v;
+                deriv += D[i] * v;
+            }
+            gx += P[j] * deriv;
+            gy += D[j] * smooth;
+        }
+        dx[x] = (8.0 * gx).round() as i16;
+        dy[x] = (8.0 * gy).round() as i16;
     }
 }
 

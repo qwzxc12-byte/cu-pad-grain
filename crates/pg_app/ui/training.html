@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="session-token" content="__SESSION_TOKEN__">
+<title>경계 학습 · Cu 결정립</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="css/base.css">
+<link rel="stylesheet" href="css/grain-editor.css">
+<link rel="stylesheet" href="css/training.css">
+<script type="module" src="js/training.js"></script>
+</head>
+<body class="train-page">
+<header><div><strong>Cu pad grain size 분석</strong><a href="./">분석 화면</a></div></header>
+<main>
+  <h1>경계 학습 데이터 만들기</h1>
+  <p class="intro">아래 순서대로 진행하면 훈련 데이터, 검증 데이터, GPU 학습, 결과 확인까지 끝납니다.</p>
+  <nav aria-label="진행 단계"><ol class="wiz-steps" id="steps">
+    <li><button type="button" data-step="1"><span class="wiz-num">1</span><span class="wiz-name">시작</span><small></small></button></li>
+    <li><button type="button" data-step="2"><span class="wiz-num">2</span><span class="wiz-name">훈련 데이터</span><small></small></button></li>
+    <li><button type="button" data-step="3"><span class="wiz-num">3</span><span class="wiz-name">검증 데이터</span><small></small></button></li>
+    <li><button type="button" data-step="4"><span class="wiz-num">4</span><span class="wiz-name">GPU 학습</span><small></small></button></li>
+    <li><button type="button" data-step="5"><span class="wiz-num">5</span><span class="wiz-name">결과</span><small></small></button></li>
+  </ol></nav>
+  <p id="page-status" class="wiz-page-status" role="status"></p>
+  <input id="original" type="file" accept=".tif,.tiff,.png,.jpg,.jpeg" hidden>
+  <input id="existing-files" type="file" accept=".zip" multiple hidden>
+
+  <section class="wiz-panel" data-panel="1" aria-labelledby="p1-title">
+    <h2 id="p1-title" tabindex="-1">1. 어떤 영상으로 시작할까요?</h2>
+    <div class="wiz-choices">
+      <button type="button" class="wiz-choice" id="mode-real"><strong>회사 원본으로 시작</strong><span>TIFF·PNG·JPEG 원본에서 직접 경계를 그려 학습 자료를 만듭니다.</span></button>
+      <button type="button" class="wiz-choice" id="mode-practice"><strong>연습 영상으로 먼저 해보기</strong><span>합성 Cu 영상 2장으로 훈련·검증·학습 순서를 끝까지 연습합니다.</span></button>
+    </div>
+    <p class="wiz-resume">전에 저장한 샘플이 있으면 <button type="button" class="ui-btn" id="add-existing">저장한 샘플 ZIP 불러오기</button></p>
+    <h3>시작 전에 알아둘 것</h3>
+    <ul class="wiz-notes">
+      <li><b>훈련 데이터</b>는 모델이 배우는 정답입니다.</li>
+      <li><b>검증 데이터</b>는 학습이 끝난 뒤 점수를 매기는 정답입니다. 훈련에 쓰지 않은 다른 Die·다른 원본에서 만듭니다.</li>
+      <li>편집기 색 · <span class="sw sw-edge"></span>초록 grain 경계 · <span class="sw sw-weak"></span>파랑 약한 경계 · <span class="sw sw-unknown"></span>주황 불확실(학습 제외)</li>
+      <li>저장할 때마다 다운로드 폴더에 샘플 ZIP이 하나씩 남습니다. 창을 닫았다가 이어서 할 때 위 버튼으로 한꺼번에 고르세요.</li>
+    </ul>
+  </section>
+
+  <section class="wiz-panel" data-panel="2" aria-labelledby="p2-title" hidden>
+    <h2 id="p2-title" tabindex="-1">2. 훈련 데이터 만들기</h2>
+    <p class="wiz-lead">모델이 배울 정답입니다. 원본을 열고 범위를 고른 뒤, 그 범위의 경계를 빠짐없이 그리고 저장하세요.</p>
+    <ol class="wiz-howto">
+      <li>아래 버튼으로 영상을 엽니다.</li>
+      <li>원본에서 범위를 드래그하고 <b>선택 범위로 시작</b>을 누릅니다.</li>
+      <li><b>경계 그리기</b>를 고른 뒤 나눌 grain 안쪽을 클릭하고, 경계를 따라 양쪽 끝까지 선을 긋습니다. <b>DS U-Net 초안 보기</b>로 초안을 받아 고쳐도 됩니다.</li>
+      <li>Die ID를 적고 <b>모든 경계를 확인했습니다</b>를 체크한 뒤 <b>훈련 데이터로 저장</b>을 누릅니다.</li>
+    </ol>
+    <button type="button" class="train-primary" id="open-train">원본 열고 그리기</button>
+    <p class="wiz-status" id="status-train" role="status"></p>
+    <h3>저장한 훈련 데이터 <span id="count-train"></span></h3>
+    <ul class="wiz-list" id="list-train"></ul>
+    <p class="wiz-empty" id="empty-train">아직 없습니다. 위 버튼으로 첫 범위를 그려 저장하세요.</p>
+    <p class="wiz-tip">여러 Die에서 고르게 모을수록 좋습니다. 처음에는 1개로도 끝까지 진행해 볼 수 있습니다.</p>
+    <div class="wiz-nav"><button type="button" class="ui-btn" data-go="1">이전</button><button type="button" class="train-primary" data-go="3" id="next-2">다음 · 검증 데이터 만들기</button></div>
+    <p class="wiz-why" id="why-2"></p>
+  </section>
+
+  <section class="wiz-panel" data-panel="3" aria-labelledby="p3-title" hidden>
+    <h2 id="p3-title" tabindex="-1">3. 검증 데이터 만들기</h2>
+    <p class="wiz-lead">학습이 끝난 뒤 점수를 매길 정답입니다. 훈련에 쓰지 않은 <b>다른 Die·다른 원본</b>에서 2단계와 같은 방법으로 그리세요. 정답이 모델 쪽으로 기울지 않도록 이 단계에서는 DS U-Net 초안을 쓰지 않습니다.</p>
+    <button type="button" class="train-primary" id="open-tune">원본 열고 그리기</button>
+    <p class="wiz-status" id="status-tune" role="status"></p>
+    <h3>저장한 검증 데이터 <span id="count-tune"></span></h3>
+    <ul class="wiz-list" id="list-tune"></ul>
+    <p class="wiz-empty" id="empty-tune">아직 없습니다. 위 버튼으로 훈련에 쓰지 않은 영상을 열어 그리세요.</p>
+    <p class="wiz-tip">검증 Die가 2개 이상이면 점수가 덜 흔들립니다.</p>
+    <div class="wiz-nav"><button type="button" class="ui-btn" data-go="2">이전</button><button type="button" class="train-primary" data-go="4" id="next-3">다음 · 학습 준비</button></div>
+    <p class="wiz-why" id="why-3"></p>
+  </section>
+
+  <section class="wiz-panel" data-panel="4" aria-labelledby="p4-title" hidden>
+    <h2 id="p4-title" tabindex="-1">4. GPU 학습</h2>
+    <p class="wiz-lead">훈련 데이터로 경계 모델을 학습한 뒤, 검증 데이터로 현재 방식과 점수를 비교합니다.</p>
+    <ul class="wiz-checks" id="checks"></ul>
+    <details class="wiz-settings"><summary>학습 설정 (보통은 그대로 두세요)</summary>
+      <div class="train-params">
+        <div><label for="w-epochs">학습 반복 횟수 (epoch)</label><input id="w-epochs" type="number" value="12" min="1" max="1000" step="1" required></div>
+        <div><label for="w-model">경계 모델</label><select id="w-model"><option value="ds-unet">DS U-Net · 전이학습 (권장)</option><option value="local-unet">U-Net · 처음부터 학습</option></select></div>
+      </div>
+    </details>
+    <button type="button" class="train-primary" id="start">GPU 학습 시작</button>
+    <p class="wiz-why wiz-why--left" id="start-why"></p>
+    <div id="progress-box" class="wiz-progress" hidden>
+      <p id="state" role="status"></p>
+      <progress id="progress" max="1" aria-labelledby="state"></progress>
+      <details><summary>학습 로그 보기</summary><pre id="log" aria-label="학습 로그"></pre></details>
+    </div>
+    <p id="error" class="wiz-error" role="alert" hidden></p>
+    <div class="wiz-nav"><button type="button" class="ui-btn" data-go="3">이전</button><button type="button" class="train-primary" data-go="5" id="next-4">결과 보기</button></div>
+  </section>
+
+  <section class="wiz-panel" data-panel="5" aria-labelledby="p5-title" hidden>
+    <h2 id="p5-title" tabindex="-1">5. 결과 확인</h2>
+    <p id="verdict" class="wiz-verdict"></p>
+    <table class="wiz-table" id="result-table">
+      <caption>검증 데이터 점수 · 1에 가까울수록 좋습니다. 최종 grain 경계(S5 Watershed 이후)를 정답과 2 px 안에서 비교합니다.</caption>
+      <thead><tr><th scope="col">방법</th><th scope="col">경계 F1</th><th scope="col">놓치지 않은 비율<small>재현율</small></th><th scope="col">맞게 그린 비율<small>정밀도</small></th><th scope="col">약한 경계 검출</th></tr></thead>
+      <tbody id="result-rows"></tbody>
+    </table>
+    <figure id="result-figure" class="wiz-figure" hidden>
+      <div id="figure-captions" class="wiz-captions"></div>
+      <img id="result-image" alt="검증 샘플 하나에서 정답과 각 방법이 찾은 경계 비교">
+      <figcaption>빨간 선은 각 방법이 찾은 최종 grain 경계입니다. 검증 샘플 가운데 Cu 영역이 가장 큰 것을 보여줍니다.</figcaption>
+    </figure>
+    <p class="wiz-note" id="result-note"></p>
+    <div class="wiz-actions">
+      <button type="button" class="train-primary" id="model">학습 모델 저장 (.pt)</button>
+      <button type="button" class="ui-btn" id="bundle">데이터셋 ZIP 저장</button>
+      <button type="button" class="ui-btn" data-go="2">라벨 더 추가하기</button>
+    </div>
+    <p class="wiz-dir">결과 폴더 · <span id="directory"></span></p>
+    <p id="result-status" role="status"></p>
+  </section>
+
+  <details class="wiz-more">
+    <summary>고급 기능</summary>
+    <form id="training-form" class="wiz-more-part">
+      <h3>저장해 둔 데이터셋으로 바로 학습</h3>
+      <label for="source">데이터 소스</label>
+      <select id="source"><option value="zip">검토한 샘플 또는 데이터셋 ZIP</option><option value="manifest">기존 데이터셋 JSON</option></select>
+      <div id="zip-fields"><label for="zips">훈련 자료 선택</label><input id="zips" type="file" accept=".zip" multiple><small>데이터셋 ZIP 또는 샘플 ZIP을 고르세요. 훈련용은 학습에, 검증용은 점수 계산에 씁니다.</small></div>
+      <div id="manifest-fields" hidden><label for="dataset">데이터셋 JSON 전체 경로</label><input id="dataset" type="text" placeholder="D:\Cu\dataset.json" spellcheck="false"></div>
+      <p id="example-note" hidden>기존 합성 데이터셋에서 훈련·검증용으로 나눈 이미지를 사용합니다.</p>
+      <div class="train-params"><div><label for="epochs">학습 반복 횟수 (epoch)</label><input id="epochs" type="number" value="12" min="1" max="1000" step="1" required></div><div><label for="architecture">경계 모델</label><select id="architecture"><option value="ds-unet">DS U-Net · 전이학습</option><option value="local-unet">U-Net · 처음부터 학습</option></select></div></div>
+      <button class="ui-btn" id="start-advanced" disabled>이 자료로 GPU 학습 시작</button>
+      <p id="advanced-error" class="wiz-error" role="alert" hidden></p>
+    </form>
+    <section class="wiz-more-part">
+      <h3>용도를 직접 정해 라벨링</h3>
+      <p>최종 평가 자료처럼 훈련·검증 밖의 용도로 저장할 때 씁니다. 저장한 샘플은 위 단계의 목록에도 들어갑니다.</p>
+      <button type="button" class="ui-btn" id="pick-free">원본 열기</button>
+      <p class="wiz-status" id="status-free" role="status"></p>
+    </section>
+    <section class="wiz-more-part">
+      <h3>분석 화면 결과에서 이어서 교정</h3>
+      <div id="label-tools" hidden><label for="images">분석한 이미지</label><select id="images"></select><button type="button" id="edit" class="ui-btn">라벨 편집기 열기</button></div>
+      <p id="label-note">현재 세션의 이미지를 확인하고 있습니다.</p><a href="./" target="_blank" rel="noopener">원본 이미지 분석 열기</a>
+    </section>
+  </details>
+</main>
+</body></html>

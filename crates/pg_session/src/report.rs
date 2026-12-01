@@ -537,10 +537,14 @@ pub(crate) fn report_input(s: &Session, max_side: usize, tz: Option<i32>) -> Ses
         .into_iter()
         .map(|c| {
             let settings = s.settings(c);
-            let label = if settings.edge_sensitivity == pg_pipeline::Settings::default().edge_sensitivity {
+            let profile = s.contrast_profile(c);
+            let label = if profile != crate::ContrastProfile::Standard {
+                format!("{} · {} 민감도 {}", profile.label(), settings.edge_method.label(), settings.edge_sensitivity)
+            } else if settings.edge_method == pg_pipeline::EdgeMethod::Canny
+                && settings.edge_sensitivity == pg_pipeline::Settings::default().edge_sensitivity {
                 "기본 설정".to_string()
             } else {
-                format!("Canny 민감도 {}", settings.edge_sensitivity)
+                format!("{} 민감도 {}", settings.edge_method.label(), settings.edge_sensitivity)
             };
             Obj::new()
                 .put("case", c.id())

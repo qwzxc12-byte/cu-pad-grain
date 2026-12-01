@@ -16,7 +16,7 @@ use crate::error::{SessionError, SessionResult};
 use crate::folders::{CleanPath, clean_path, condition_for, condition_levels};
 use crate::image::{AnalysisSlot, EditRecord, ImageEntry};
 use crate::model::{
-    Analysis, Condition, DEFAULT_CONDITION, Exclusion, ExclusionReason, FlagCode,
+    Analysis, Condition, ContrastProfile, DEFAULT_CONDITION, Exclusion, ExclusionReason, FlagCode,
     MAX_CONDITION_CHARS, MAX_CONDITIONS, SessionLimits, Setup, Stage,
 };
 
@@ -75,6 +75,9 @@ pub struct Session {
     pub(crate) roi_params: CuRoiParams,
 
     pub(crate) edge_sensitivity: BTreeMap<Case, u8>,
+    pub(crate) edge_methods: BTreeMap<Case, pg_pipeline::EdgeMethod>,
+    pub(crate) ds_detector: Option<Arc<pg_pipeline::pipeline::DsDetector>>,
+    contrast_profiles: BTreeMap<Case, ContrastProfile>,
     pub(crate) stage: Stage,
     pub(crate) images: BTreeMap<String, ImageEntry>,
     pub(crate) conditions: Vec<Condition>,
@@ -150,6 +153,9 @@ impl Session {
             pad_params: cfg.pad_params,
             roi_params: cfg.roi_params,
             edge_sensitivity: BTreeMap::new(),
+            edge_methods: BTreeMap::new(),
+            ds_detector: None,
+            contrast_profiles: BTreeMap::new(),
             stage: Stage::Collect,
             images: BTreeMap::new(),
             conditions: Vec::new(),
@@ -159,6 +165,10 @@ impl Session {
             running: None,
             example_loaded: false,
         }
+    }
+
+    pub fn set_ds_detector(&mut self, detector: Arc<pg_pipeline::pipeline::DsDetector>) {
+        self.ds_detector = Some(detector);
     }
 
     /// 지금 단계.
@@ -606,6 +616,8 @@ impl Session {
         self.images.clear();
         self.conditions.clear();
         self.edge_sensitivity.clear();
+        self.edge_methods.clear();
+        self.contrast_profiles.clear();
         self.example_loaded = false;
         Ok(())
     }
@@ -994,6 +1006,15 @@ impl Session {
         if !b.is_empty() {
             return Err(SessionError::not_ready(b.join(" ")));
         }
+        // Retry a failed local model invocation when the user explicitly starts analysis again.
+        for entry in self.images.values_mut() {
+            if matches!(entry.analysis, AnalysisSlot::Failed { .. })
+                && matches!(entry.case().and_then(|case| self.edge_methods.get(&case)),
+                    Some(pg_pipeline::EdgeMethod::DsUnetInitial | pg_pipeline::EdgeMethod::DsUnetAdapted))
+            {
+                entry.analysis = AnalysisSlot::None;
+            }
+        }
         self.stage = Stage::Results;
         self.recompute_flags();
         Ok(())
@@ -1013,14 +1034,39 @@ impl Session {
 
     /// 같은 CASE에만 민감도를 적용한다. 결과 단계에서는 새 설정 지문의 분석 작업이 자동으로 대기열에 들어간다.
     pub fn set_edge_sensitivity(&mut self, case: Case, value: f64) -> SessionResult<()> {
-        self.require_stage(&[Stage::Roi, Stage::Results], "경계 민감도 변경")?;
+        self.set_edge_detection(case, value, None)
+    }
+
+    pub(crate) fn contrast_profile(&self, case: Case) -> ContrastProfile {
+        self.contrast_profiles.get(&case).copied().unwrap_or_default()
+    }
+
+    /// 방법과 민감도를 함께 적용해 해당 CASE의 분석을 한 번만 갱신한다.
+    pub fn set_edge_detection(
+        &mut self, case: Case, value: f64, method: Option<pg_pipeline::EdgeMethod>,
+    ) -> SessionResult<()> {
+        self.set_boundary_settings(case, value, method, None)
+    }
+
+    /// 전처리·검출 방법·민감도를 검증한 뒤 한 번에 적용한다.
+    pub fn set_boundary_settings(
+        &mut self, case: Case, value: f64, method: Option<pg_pipeline::EdgeMethod>,
+        contrast: Option<ContrastProfile>,
+    ) -> SessionResult<()> {
+        self.require_stage(&[Stage::Roi, Stage::Results], "경계 검출 설정")?;
         if !(0.0..=100.0).contains(&value) || value.fract() != 0.0 {
             return Err(SessionError::bad_request("경계 민감도는 0~100 사이의 정수로 넣어 주세요."));
         }
         if !self.images.values().any(|e| e.analyzable() && e.case() == Some(case)) {
             return Err(SessionError::not_ready("이 CASE에 분석할 이미지가 없습니다."));
         }
-        if self.settings(case).edge_sensitivity != value {
+        let current = self.settings(case);
+        let method = method.unwrap_or(current.edge_method);
+        let previous_contrast = self.contrast_profile(case);
+        let contrast = contrast.unwrap_or(previous_contrast);
+        if current.edge_sensitivity != value || current.edge_method != method || contrast != previous_contrast {
+            self.contrast_profiles.insert(case, contrast);
+            self.edge_methods.insert(case, method);
             self.edge_sensitivity.insert(case, value as u8);
             self.cancel_stale();
             self.recompute_flags();

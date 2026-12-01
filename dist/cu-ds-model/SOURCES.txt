@@ -1,0 +1,16 @@
+Cu grain boundary annotation · DS U-Net
+
+Base model: ZPR19 Grain-boundary-segmentation (Zhao et al.)
+https://github.com/ZPR19/Grain-boundary-segmentation
+https://doi.org/10.5281/zenodo.17986530
+DS.pt SHA-256: af8ca16790a616024bcd8244ae259bc7162bc7da9e09ef667cb6d1d433a5b19d
+
+Local adaptation: synthetic Cu boundary training, native-resolution contrast images.
+best-head.pt SHA-256: eb9ef57be2e73b2775633da50be9aab625beb4e8d663f1f7f8bef6e05800cad1
+Frozen calibration: epoch 6, probability threshold 0.65.
+Previously viewed synthetic comparison (18 images): S4 F1 0.80846, weak-boundary recall 0.54897.
+
+Annotation reference: Kumar et al., Nanomaterials 16 (2026) 1424, section 2.3.
+https://doi.org/10.3390/nano16211424
+The study used classical segmentation and checked outlines on the original ion-channel image.
+Uncertainty, weak-boundary flags and CNN preview tracking are project annotation conventions.

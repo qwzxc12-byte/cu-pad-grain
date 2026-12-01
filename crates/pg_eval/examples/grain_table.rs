@@ -216,6 +216,7 @@ fn apply(settings: &mut Settings, key: &str, value: &str) -> Result<(), String> 
         }),
         SettingKind::Int => SettingValue::Int(value.parse().map_err(|_| bad())?),
         SettingKind::Num => SettingValue::Num(value.parse().map_err(|_| bad())?),
+        SettingKind::EdgeMethod => SettingValue::EdgeMethod(pg_pipeline::EdgeMethod::from_id(value).ok_or_else(bad)?),
         SettingKind::OptNum => SettingValue::OptNum(if value == "auto" {
             None
         } else {

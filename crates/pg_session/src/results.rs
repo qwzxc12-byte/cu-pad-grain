@@ -422,7 +422,10 @@ fn image_result_json(s: &Session, e: &ImageEntry) -> Value {
     let process = a.and_then(|a| {
         e.cache.as_ref()?.previews_for(a)?;
         let stats = &a.segment_stats;
+        let case = e.case()?;
         Some(Obj::new()
+            .put("contrast_label", s.contrast_profile(case).label())
+            .put("method_label", s.settings(case).edge_method.label())
             .put("seeds", stats.seeds)
             .put("unseeded_regions", stats.orphan_pieces)
             .put("before_merge", stats.seeds + stats.enclosed_pieces + stats.orphan_pieces)

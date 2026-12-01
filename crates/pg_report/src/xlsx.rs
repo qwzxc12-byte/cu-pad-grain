@@ -1201,6 +1201,7 @@ fn outline_sheet(
 
 fn setting_cell(v: Option<SettingValue>) -> Cell {
     match v {
+        Some(SettingValue::EdgeMethod(m)) => Cell::text(m.label()),
         Some(SettingValue::Bool(b)) => Cell::text(if b { "켬" } else { "끔" }),
         Some(SettingValue::Int(i)) => int(u64::from(i)),
         Some(SettingValue::Num(x)) | Some(SettingValue::OptNum(Some(x))) => n(x),

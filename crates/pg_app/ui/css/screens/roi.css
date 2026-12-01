@@ -1,4 +1,25 @@
 /* 2 ROI 확인 */
+.roi-plan-cases {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+  gap: var(--space-4);
+}
+.roi-plan-case {
+  min-width: 0;
+  margin: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.roi-plan-case legend { padding: 0 0.5rem; font-weight: 600; }
+.edge-fields { display: grid; gap: var(--space-3); }
+.roi-plan-case .edge-fields {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  align-items: start;
+}
+.roi-plan-case .ui-slider { grid-column: 1 / -1; }
+.roi-plan-case select { width: 100%; min-height: 44px; }
+.roi-plan-actions { display: flex; justify-content: flex-end; margin-top: var(--space-3); }
 .screen-roi .roi-gridbox { display: flex; flex-direction: column; gap: var(--space-3); }
 .screen-roi .roi-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; }
 .screen-roi .roi-summary p { margin: 0; }

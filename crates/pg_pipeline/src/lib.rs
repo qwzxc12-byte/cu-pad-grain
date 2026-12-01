@@ -51,6 +51,9 @@
 
 pub mod contrast;
 pub mod diagnostics;
+mod edge_method;
+mod weak_steps;
+pub use edge_method::EdgeMethod;
 pub mod error;
 pub mod fingerprint;
 pub mod manual;
