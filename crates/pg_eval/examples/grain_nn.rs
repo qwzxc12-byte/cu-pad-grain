@@ -206,7 +206,13 @@ fn measure_json(m: &Measurements) -> Value {
     result.build()
 }
 
-fn analyze_sample(source: &Path, dest: &Path, mode: &str, value: Option<&Path>) -> Result<()> {
+fn analyze_sample(
+    source: &Path,
+    dest: &Path,
+    mode: &str,
+    value: Option<&Path>,
+    settings_file: Option<&Path>,
+) -> Result<()> {
     if source.canonicalize()? == dest.canonicalize().unwrap_or_else(|_| dest.to_path_buf()) {
         return Err("comparison output directory must be separate from sample inputs".into());
     }
@@ -237,7 +243,10 @@ fn analyze_sample(source: &Path, dest: &Path, mode: &str, value: Option<&Path>) 
         }),
         _ => None,
     };
-    let mut settings = Settings::default();
+    let mut settings = match settings_file {
+        Some(path) => Settings::from_json_str(&fs::read_to_string(path)?)?,
+        None => Settings::default(),
+    };
     if !matches!(mode, "prepare" | "mask" | "truth") {
         settings.edge_method = EdgeMethod::from_id(mode).ok_or("unknown edge method")?;
         settings.edge_sensitivity = value
@@ -314,14 +323,20 @@ fn run() -> Result<()> {
     let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     match args.as_slice() {
         [cmd, root] if cmd == Path::new("synthetic") => synthetic(root),
-        [cmd, source, dest] if cmd == Path::new("prepare") => analyze_sample(source, dest, "prepare", None),
+        [cmd, source, dest] if cmd == Path::new("prepare") => analyze_sample(source, dest, "prepare", None, None),
         [cmd, source, dest, method] if cmd == Path::new("score") && method == Path::new("truth") => {
-            analyze_sample(source, dest, "truth", None)
+            analyze_sample(source, dest, "truth", None, None)
         }
         [cmd, source, dest, method, value] if cmd == Path::new("score") => {
-            analyze_sample(source, dest, method.to_str().ok_or("invalid method identifier")?, Some(value))
+            analyze_sample(source, dest, method.to_str().ok_or("invalid method identifier")?, Some(value), None)
         }
-        _ => Err("grain_nn synthetic OUTPUT | prepare SAMPLE OUTPUT | score SAMPLE OUTPUT METHOD [VALUE]".into()),
+        [cmd, source, dest, method, value, settings_file] if cmd == Path::new("score") && method == Path::new("mask") => {
+            analyze_sample(source, dest, "mask", Some(value), Some(settings_file))
+        }
+        _ => Err(
+            "grain_nn synthetic OUTPUT | prepare SAMPLE OUTPUT | score SAMPLE OUTPUT METHOD [VALUE] | score SAMPLE OUTPUT mask MASK SETTINGS_JSON"
+                .into(),
+        ),
     }
 }
 
