@@ -42,8 +42,11 @@ pub fn help_text() -> String {
 
 쓰는 법: cu-pad-grain.exe [옵션]
   cu-pad-grain.exe train check     로컬 Python, CUDA GPU, 전처리 EXE와 DS 가중치를 확인합니다.
-  cu-pad-grain.exe train run DATASET [--epochs N] [--batch N]
+  cu-pad-grain.exe train run DATASET [--epochs N] [--batch N] [--checkpoint MODEL.pt] [--existing-dataset ZIP]
                                    데이터셋 ZIP 또는 manifest.json으로 DS U-Net을 재학습합니다.
+                                   --checkpoint를 주면 그 전체 가중치에서 이어 학습합니다.
+                                   --existing-dataset을 주면 기존 학습 데이터 ZIP의 train 패치를
+                                   훈련에만 함께 쓰고, 검증은 DATASET의 tune 샘플로만 합니다.
   cu-pad-grain.exe labels help     코드 에이전트용 로컬 라벨 명령과 좌표 예시를 JSON으로 표시합니다.
   인수 없이 실행하면 이 PC 안(127.0.0.1)에서만 열리는 분석 화면을 브라우저에 엽니다.
 

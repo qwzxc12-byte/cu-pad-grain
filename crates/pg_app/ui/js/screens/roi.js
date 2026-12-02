@@ -10,7 +10,7 @@ import { icon } from "../lib/icons.js";
 import { errorText } from "../lib/api.js";
 import { createImageCache, loadImage } from "./shared/images.js";
 import { openRoiTune } from "./shared/roi-tune.js";
-import { analysisPlan } from "./shared/edge-sensitivity.js";
+import { analysisPlan, saveBoundaryPlan } from "./shared/edge-sensitivity.js";
 
 export const title = "2 ROI 확인";
 export const help = [
@@ -625,7 +625,11 @@ async function startAnalysis() {
     try {
         for (const draft of changes) {
             savingCase = draft.case;
-            const saved = await api.post("/api/settings/edge-sensitivity", draft);
+            // 가중치 파일은 복사한 뒤 Python으로 형식을 확인하므로 몇 초 걸린다.
+            if (draft.method === "ds_checkpoint") {
+                state.ctx.setBusy(draft.file ? "가중치 파일을 읽고 확인하는 중입니다…" : "선택한 가중치 파일을 확인하는 중입니다…");
+            }
+            const saved = await saveBoundaryPlan(api, draft);
             store.set(saved.view);
             if (S !== state) return;
         }

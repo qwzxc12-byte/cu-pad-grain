@@ -8,11 +8,11 @@ from tempfile import TemporaryDirectory
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import numpy as np
 from PIL import Image
-from skimage.morphology import skeletonize
 import torch
-from grain_nn import read_gray, labeled_region, label_boundaries, optional_mask, run_rust, save_checkpoint
+from grain_nn import (calibrated_centerlines, read_gray, labeled_region, label_boundaries, optional_mask, run_rust,
+                      save_checkpoint)
 from grain_finetune_s4 import TUNABLE, objective, patch, restore
-from grain_zpr19 import GrainBoundaryDS, checkpoint_hash, load_model, network_scores
+from grain_zpr19 import GrainBoundaryDS, averaged_scores, checkpoint_hash, load_model, network_scores
 
 
 def starting_model(base, head, device="cuda"):
@@ -29,10 +29,10 @@ def starting_model(base, head, device="cuda"):
 
 
 def boundary_mask(model, gray, roi, threshold):
-    scores = network_scores(model, gray)
+    scores = averaged_scores(model, gray)
     if not np.isfinite(scores).all():
         raise ValueError("CNN 경계 점수를 계산할 수 없습니다.")
-    return skeletonize((scores >= threshold) & roi)
+    return calibrated_centerlines(scores, roi, threshold)
 
 
 def trained_model(path, device):
@@ -112,18 +112,32 @@ def sample_patch(paths, index, rng):
     return patch((planes, centers), index, rng).copy()
 
 
-def train(args, rows, base, head, *, starting=None):
+def existing_batch(existing, indices, rng):
+    """Stack 96 px context crops with their 32 px centre labels padded so only the centre carries loss."""
+    images, labels = existing
+    centre = np.pad(labels[indices], ((0, 0), (0, 0), (32, 32), (32, 32)))
+    batch = np.concatenate((images[indices][:, None], centre), axis=1)
+    for axis in (-1, -2):
+        flip = rng.random(len(indices)) < .5
+        batch[flip] = np.flip(batch[flip], axis=axis)
+    return batch
+
+
+def train(args, rows, base, head, *, starting=None, existing=None):
     with TemporaryDirectory(prefix="ds-patches-", dir=args.run) as directory:
         samples = prepare_patches(args, rows, Path(directory))
         model, threshold = starting if starting is not None else starting_model(base, head)
-        return train_patches(args, samples, model, threshold)
+        return train_patches(args, samples, model, threshold, existing)
 
 
-def train_patches(args, samples, model, threshold):
+def train_patches(args, samples, model, threshold, existing=None):
     torch.manual_seed(args.seed)
     torch.backends.cudnn.deterministic = True
     torch.backends.cudnn.benchmark = False
     rng = np.random.default_rng(args.seed)
+    # A separate stream keeps the company patch draws identical with or without existing data.
+    existing_rng = np.random.default_rng(args.seed + 1)
+    existing_order = np.empty(0, dtype=np.int64)
     model.eval().requires_grad_(False)
     for name in TUNABLE:
         getattr(model, name).train().requires_grad_(True)
@@ -139,9 +153,18 @@ def train_patches(args, samples, model, threshold):
     try:
         for epoch in range(args.epochs):
             order = rng.permutation(np.repeat(np.arange(len(samples)),8))
+            batches = [(False, order[offset:offset+batch_size]) for offset in range(0,len(order),batch_size)]
+            if existing is not None:
+                # Each epoch adds as many existing patches as company patches and walks the whole set over epochs.
+                while len(existing_order) < len(order):
+                    existing_order = np.concatenate((existing_order, existing_rng.permutation(len(existing[0]))))
+                picked, existing_order = existing_order[:len(order)], existing_order[len(order):]
+                batches += [(True, picked[offset:offset+batch_size]) for offset in range(0,len(picked),batch_size)]
+                batches = [batches[i] for i in existing_rng.permutation(len(batches))]
             losses = []
-            for offset in range(0,len(order),batch_size):
-                batch = np.stack([sample_patch(samples[i],j,rng) for j,i in enumerate(order[offset:offset+batch_size])])
+            for from_existing, indices in batches:
+                batch = (existing_batch(existing, indices, existing_rng) if from_existing else
+                         np.stack([sample_patch(samples[i],j,rng) for j,i in enumerate(indices)]))
                 x, target, valid, weak = torch.from_numpy(batch).to("cuda",dtype=torch.float32).split(1,dim=1)
                 optimizer.zero_grad(set_to_none=True)
                 loss = objective(logits,model(x/255),target,valid,weak)

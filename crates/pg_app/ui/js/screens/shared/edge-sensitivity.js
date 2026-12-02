@@ -10,7 +10,20 @@ function selected(config, key) {
 
 function changed(config, draft) {
     const saved = selected(config, draft.case);
-    return Object.keys(saved).some(key => draft[key] !== saved[key]);
+    return !!draft.file || Object.keys(saved).some(key => draft[key] !== saved[key]);
+}
+
+export function saveBoundaryPlan(api, draft) {
+    const { file, ...plan } = draft;
+    if (!file) return api.post("/api/settings/edge-sensitivity", plan);
+    return api.postBytes("/api/settings/edge-sensitivity/file", file, {
+        headers: { "X-Boundary-Plan": encodeURIComponent(JSON.stringify(plan)) }
+    });
+}
+
+function checkpointLabel(id) {
+    const imported = /^local\/([0-9a-f]{64})--(.+)$/u.exec(id);
+    return imported ? imported[2] + " · " + imported[1].slice(0, 8) : id;
 }
 
 function settingsFields(ui, config, key, onEdit = () => {}) {
@@ -22,14 +35,39 @@ function settingsFields(ui, config, key, onEdit = () => {}) {
     });
     method.select.setAttribute("aria-describedby", method.select.getAttribute("aria-describedby") + " " + hint.id);
     method.el.append(hint);
-    const files = config.checkpoint_files || [];
+    let files = config.checkpoint_files || [];
+    let picked = null;
+    const pending = "@selected";
     const checkpoint = ui.select({
-        label: "학습한 가중치 파일", value: initial.checkpoint || files[0] || "",
-        options: files.length ? files.map(name => ({ value: name, label: name }))
-            : [{ value: "", label: "가중치 파일이 없습니다" }],
-        hint: "회사에서 만든 unet.pt는 실행 파일 옆 cu-ds-model/checkpoints 폴더에 넣고 분석기를 다시 여세요.",
+        label: "가중치 파일", options: [],
+        hint: "배포 가중치를 고르거나 PC에서 .pt 파일을 여세요. 적용한 파일은 다음 실행에도 목록에 표시됩니다.",
         onChange: onEdit
     });
+    function updateFiles(nextFiles, value) {
+        files = nextFiles;
+        const options = files.map(name => ({ value: name, label: checkpointLabel(name) }));
+        if (picked) options.push({ value: pending, label: picked.name + " · 선택한 파일" });
+        if (!options.length) options.push({ value: "", label: "PC에서 파일을 선택하세요" });
+        checkpoint.setOptions(options, options.some(option => option.value === value) ? value : options[0].value);
+    }
+    updateFiles(files, initial.checkpoint);
+    const picker = h("input", { type: "file", accept: ".pt", hidden: true });
+    const browse = ui.button("내 PC에서 .pt 열기", () => picker.click());
+    picker.addEventListener("change", () => {
+        const file = picker.files[0];
+        if (!file) return;
+        picker.value = "";
+        if (!file.size || !file.name.toLowerCase().endsWith(".pt")) {
+            checkpoint.setError("내용이 있는 .pt 가중치 파일을 선택하세요.");
+            return;
+        }
+        picked = file;
+        checkpoint.setError("");
+        method.setError("");
+        updateFiles(files, pending);
+        onEdit();
+    });
+    const modelFields = h("div", {}, checkpoint.el, browse, picker);
     const profile = ui.select({
         label: "결정립 후처리", value: initial.weak_profile ? "weak" : "default",
         options: [{ value: "default", label: "기본 분석 설정" }, { value: "weak", label: "약경계 실험 설정" }],
@@ -46,24 +84,36 @@ function settingsFields(ui, config, key, onEdit = () => {}) {
         hint: "높일수록 약한 경계도 후보에 포함합니다.", onInput: onEdit, onChange: onEdit
     });
     function describe(value) {
-        checkpoint.el.hidden = value !== "ds_checkpoint";
+        modelFields.hidden = value !== "ds_checkpoint";
         profile.el.hidden = !value.startsWith("ds_");
         hint.textContent = value === "ds_unet_initial"
             ? "학습 이력이 없는 모델로 실행합니다. 고정 시드로 초기화하며 결정립 경계 정확도는 검증되지 않았습니다. 로컬 PyTorch 환경이 필요합니다."
             : value === "ds_unet_adapted"
-                ? "배포한 DS.pt와 best-head.pt로 실행합니다. 로컬 PyTorch 환경이 필요합니다."
-                : value === "ds_checkpoint" ? "민감도 40은 파일에 저장된 경계 문턱을 사용합니다." : "";
+                ? "배포한 DS.pt와 best-head.pt로 실행합니다. 영상을 8방향으로 돌려 평균한 점수를 쓰고, 점수가 약한 영상은 문턱을 자동으로 낮춥니다. 로컬 PyTorch 환경이 필요합니다."
+                : value === "ds_checkpoint"
+                    ? "민감도 40은 파일에 저장된 경계 문턱을 사용합니다. 영상을 8방향으로 돌려 평균한 점수를 쓰고, 점수가 약한 영상은 문턱을 자동으로 낮춥니다."
+                    : "";
         hint.hidden = !hint.textContent;
     }
     describe(initial.method);
     return {
-        el: h("div", { class: "edge-fields" }, method.el, checkpoint.el, profile.el, contrast.el, slider.el),
-        showError(message) { method.setError(message); method.select.focus(); },
+        el: h("div", { class: "edge-fields" }, method.el, modelFields, profile.el, contrast.el, slider.el),
+        updateFiles(next) {
+            if (next && (next.length !== files.length || next.some((v, i) => v !== files[i]))) {
+                updateFiles(next, checkpoint.get());
+            }
+        },
+        showError(message) {
+            const field = method.get() === "ds_checkpoint" ? checkpoint : method;
+            field.setError(message);
+            field.select.focus();
+        },
         values: () => ({ case: key, method: method.get(), contrast: contrast.get(), value: slider.get(),
-            checkpoint: method.get() === "ds_checkpoint" ? checkpoint.get() : "",
+            checkpoint: method.get() === "ds_checkpoint" && checkpoint.get() !== pending ? checkpoint.get() : "",
+            file: method.get() === "ds_checkpoint" && checkpoint.get() === pending ? picked : null,
             weak_profile: method.get().startsWith("ds_") && profile.get() === "weak" }),
         setDisabled(disabled) {
-            method.select.disabled = checkpoint.select.disabled = profile.select.disabled = contrast.select.disabled = disabled;
+            browse.disabled = method.select.disabled = checkpoint.select.disabled = profile.select.disabled = contrast.select.disabled = disabled;
             slider.setDisabled(disabled);
         }
     };
@@ -96,7 +146,10 @@ export function analysisPlan(ctx, onEdit) {
                     continue;
                 }
                 const signature = JSON.stringify(selected(config, key));
-                if (signature === row?.signature) continue;
+                if (signature === row?.signature) {
+                    row.fields.updateFiles(config.checkpoint_files);
+                    continue;
+                }
                 const fields = settingsFields(ctx.ui, config, key, onEdit);
                 const box = h("fieldset", { class: "roi-plan-case" }, h("legend", { text: name }), fields.el);
                 if (row) row.el.replaceWith(box);
@@ -141,7 +194,7 @@ export function sensitivityControls(ctx) {
                 saving = true;
                 fields.setDisabled(true);
                 try {
-                    const r = await api.post("/api/settings/edge-sensitivity", draft);
+                    const r = await saveBoundaryPlan(api, draft);
                     store.set(r.view);
                     return true;
                 } catch (err) {
@@ -166,8 +219,10 @@ export function sensitivityControls(ctx) {
                     const config = view.edge_sensitivity;
                     const choice = config.choices.find((option) => option.value === config.methods[key]);
                     const profile = config.contrast_choices.find((option) => option.value === config.contrasts[key]);
+                    const model = config.methods[key] === "ds_checkpoint" && config.checkpoints?.[key]
+                        ? " (" + checkpointLabel(config.checkpoints[key]) + ")" : "";
                     button.title = "결정립 명암 대비 · " + profile.label;
-                    button.querySelector("span").textContent = name + " · " + choice.label + " 민감도 " + value;
+                    button.querySelector("span").textContent = name + " · " + choice.label + model + " 민감도 " + value;
                 }
             }
         }

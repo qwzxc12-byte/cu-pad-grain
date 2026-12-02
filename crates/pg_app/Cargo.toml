@@ -1,6 +1,6 @@
 [package]
 name = "pg_app"
-version = "0.4.21"
+version = "0.4.25"
 edition.workspace = true
 publish.workspace = true
 build = "build.rs"

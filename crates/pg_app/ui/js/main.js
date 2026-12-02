@@ -56,6 +56,13 @@ const jobBar = progressBar({ label: "진행", size: "small" });
 const jobLabel = h("span", { text: "처리 중" });
 els.job.append(h("span", { class: "app-status-job-label" }, icon("clock"), jobLabel), jobBar.el);
 
+// 아래 상태 줄 높이를 --sticky-end(base.css)에 넣는다. Tab으로 옮긴 초점과 scrollIntoView한 단추가 상태 줄에 가려지지 않는다.
+// 진행 막대가 나타나거나 창이 좁아져 줄이 접히면 높이가 바뀌므로 크기를 지켜본다.
+const statusBar = document.getElementById("app-status");
+new ResizeObserver(() => {
+    document.documentElement.style.setProperty("--sticky-end", statusBar.offsetHeight + 8 + "px");
+}).observe(statusBar);
+
 // ── 화면 붙이고 떼기 ──
 let current = null; // { name, mod, container, cleanups: [] }
 let quitting = false;

@@ -130,6 +130,20 @@ def network_scores(model, image):
     return result[:rows, :columns]
 
 
+def averaged_scores(model, image):
+    """Mean DS scores over the 8 rotations and mirror images of the input (test-time augmentation).
+
+    Paper-grouped cross-validation over 19 publications raised boundary F1 with this average.
+    """
+    total = np.zeros(image.shape, np.float64)
+    for mirrored in (False, True):
+        source = image[:, ::-1] if mirrored else image
+        for turns in range(4):
+            scores = np.rot90(network_scores(model, np.ascontiguousarray(np.rot90(source, turns))), -turns)
+            total += scores[:, ::-1] if mirrored else scores
+    return (total / 8).astype(np.float32)
+
+
 def predict(model, image, scale, roi):
     """Run DS on the resized Cu ROI box and return probabilities at the input resolution (0 outside the box)."""
     ys, xs = np.nonzero(roi)

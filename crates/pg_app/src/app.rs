@@ -550,8 +550,17 @@ impl App {
             }
             _ => {}
         }
-        let v = body_json(req)?;
-        let checkpoint = if path == "/api/settings/edge-sensitivity"
+        let importing = path == "/api/settings/edge-sensitivity/file";
+        let v = if importing {
+            Value::parse(&header_text(req, "X-Boundary-Plan")?)
+                .map_err(|_| bad("파일에 적용할 분석 설정을 확인하세요."))?
+        } else { body_json(req)? };
+        let checkpoint = if importing {
+            if req_str(&v, "method")? != "ds_checkpoint" {
+                return Err(bad("가중치 파일에 맞는 DS U-Net 방법을 선택하세요."));
+            }
+            Some(self.training.import_checkpoint(&header_text(req, "X-File-Name")?, std::mem::take(&mut req.body))?)
+        } else if path == "/api/settings/edge-sensitivity"
             && opt_str(&v, "method")?.as_deref() == Some("ds_checkpoint") {
             opt_str(&v, "checkpoint")?.map(|name| self.training.prepare_checkpoint(&name)).transpose()?
         } else { None };
@@ -560,7 +569,7 @@ impl App {
             let mut s = self.handle.lock();
             match path.as_str() {
                 "/api/images/clear" => s.clear_images()?,
-                "/api/settings/edge-sensitivity" => {
+                "/api/settings/edge-sensitivity" | "/api/settings/edge-sensitivity/file" => {
                     let case = Case::from_id(&req_str(&v, "case")?)
                         .ok_or_else(|| bad("'case'는 case1 또는 case2여야 합니다."))?;
                     let method = opt_str(&v, "method")?
@@ -576,6 +585,7 @@ impl App {
                         .transpose()?;
                     let weak = v.get("weak_profile").map(|v| v.as_bool()
                         .ok_or_else(|| bad("약경계 설정은 true 또는 false여야 합니다."))).transpose()?;
+                    if importing { s.set_checkpoint_choices(crate::gpu_training::checkpoint_files()); }
                     s.set_boundary_plan(case, req_num(&v, "value")?, method, contrast, checkpoint, weak)?;
                 }
                 "/api/image/remove" => s.remove_image(&req_str(&v, "ref")?)?,

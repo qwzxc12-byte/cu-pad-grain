@@ -169,6 +169,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 
 .screen { display: flex; flex-direction: column; gap: var(--space-4); }
 .screen-busy {
+  /* 화면 아래쪽 단추를 누른 뒤에도 진행 안내가 보이게 위에 붙는다. */
+  position: sticky; top: 8px; z-index: 15;
   display: flex; align-items: center; gap: 10px; padding: 10px 14px;
   background: var(--info-bg); color: var(--info-ink); border: 1px solid var(--info-line); border-radius: var(--radius);
 }

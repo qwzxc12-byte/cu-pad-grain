@@ -2,6 +2,8 @@
 
 import argparse
 import csv
+import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -22,6 +24,12 @@ THRESHOLDS = (0.30, 0.45, 0.60, 0.75, 0.85)
 VALIDATION_THRESHOLDS = (0.30, 0.45, 0.55, 0.65, 0.75, 0.85)
 TILE = 128
 TOLERANCE = 2
+# Weak-image cutoff rule for DS U-Net scores, chosen by paper-grouped cross-validation over 19 publications.
+WEAK_IMAGE_QUANTILE = 0.95
+WEAK_IMAGE_FACTOR = 0.8
+WEAK_IMAGE_FLOOR = 0.2
+CALIBRATED_CUTOFF = 0.65
+EXISTING_FORMAT = "astra-reviewed-centerline-patches/v1"
 
 
 def json_read(path):
@@ -452,9 +460,23 @@ def probability(model, image, torch):
     return (merged / total)[24:24 + size[0], 24:24 + size[1]]
 
 
-def nn_score(args, row, work, name, threshold, score, reference):
+def calibrated_centerlines(score, roi, threshold):
+    """DS U-Net S4 step: lower the cutoff on images with weak responses, then thin to 1 px.
+
+    The cutoff is multiplied by min(1, max(0.2, 0.8 x P95) / 0.65), where P95 is the 95th percentile of
+    the ROI scores. Sensitivity 40 (cutoff 0.65) therefore uses min(0.65, max(0.2, 0.8 x P95)), and
+    images whose strong responses reach the usual range keep the requested cutoff.
+    """
+    values = score[roi]
+    if values.size:
+        strength = max(WEAK_IMAGE_FLOOR, WEAK_IMAGE_FACTOR * float(np.quantile(values, WEAK_IMAGE_QUANTILE)))
+        threshold = threshold * min(1.0, strength / CALIBRATED_CUTOFF)
+    return skeletonize((score >= threshold) & roi)
+
+
+def nn_score(args, row, work, name, threshold, score, reference, calibrated=False):
     roi = read_gray(row["path"] / "roi.pgm") != 0
-    mask = skeletonize((score >= threshold) & roi)
+    mask = calibrated_centerlines(score, roi, threshold) if calibrated else skeletonize((score >= threshold) & roi)
     path = work / f"{name}-input.pgm"
     Image.fromarray(mask.astype(np.uint8) * 255).save(path)
     return evaluate(args.runner, row, work, name, "mask", path, reference)
@@ -618,6 +640,54 @@ def unpack_reviewed_zip(archive, destination):
     return result
 
 
+def read_existing_patches(archive):
+    """Load the train split of the published centerline patch ZIP as extra training data.
+
+    Only dataset/manifest.json and the shards it names are read, without extracting files.
+    Tune and test rows are ignored, so validation stays on the company tune split.
+    """
+    digest = hashlib.sha256()
+    with archive.open("rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    with zipfile.ZipFile(archive) as z:
+        members = {member.filename: member for member in z.infolist()}
+        listing = members.get("dataset/manifest.json")
+        if listing is None or listing.file_size > 64 * 1024 * 1024:
+            raise ValueError("기존 학습 데이터 ZIP(dataset/manifest.json 포함)을 선택하세요.")
+        data = json.loads(z.read(listing))
+        if data.get("format") != EXISTING_FORMAT or data.get("patch_size") != 32 or data.get("context_size") != 96:
+            raise ValueError("기존 학습 데이터의 형식(32 px 라벨 · 96 px 주변 영상)을 확인하세요.")
+        rows = [row for row in data["samples"] if row["split"] == "train"]
+        if not rows:
+            raise ValueError("기존 학습 데이터에 train 샘플이 없습니다.")
+        by_shard = {}
+        for j, row in enumerate(rows):
+            by_shard.setdefault(row["shard"], []).append((j, int(row["offset"])))
+        images = np.empty((len(rows), 96, 96), np.uint8)
+        labels = np.empty((len(rows), 3, 32, 32), np.uint8)
+        for shard, pairs in by_shard.items():
+            member = members.get(f"dataset/{shard}")
+            if member is None or member.file_size > 256 * 1024 * 1024:
+                raise ValueError(f"기존 학습 데이터의 {shard} 파일을 확인하세요.")
+            with np.load(io.BytesIO(z.read(member)), allow_pickle=False) as arrays:
+                contrast = arrays["contrast"]
+                planes = [arrays[key] for key in ("boundary", "valid", "weak")]
+                count = len(contrast)
+                where, offsets = (np.asarray(values) for values in zip(*pairs))
+                if (contrast.shape != (count, 96, 96) or contrast.dtype != np.uint8
+                        or any(p.shape != (count, 32, 32) or p.dtype != np.uint8 or p.max() > 1 for p in planes)
+                        or offsets.min() < 0 or offsets.max() >= count):
+                    raise ValueError(f"기존 학습 데이터 {shard}의 배열 형식을 확인하세요.")
+                images[where] = contrast[offsets]
+                labels[where] = np.stack(planes, axis=1)[offsets]
+    groups = {}
+    for row in rows:
+        groups[row["group"]] = groups.get(row["group"], 0) + 1
+    summary = {"file": archive.name, "sha256": digest.hexdigest(), "train_count": len(rows), "groups": groups}
+    return (images, labels), summary
+
+
 def prepare_validation(args, rows):
     prepared = []
     for i, row in enumerate(rows):
@@ -628,7 +698,7 @@ def prepare_validation(args, rows):
     return prepared
 
 
-def validate_window(args, prepared, scorer, before_threshold):
+def validate_window(args, prepared, scorer, before_threshold, calibrated=False):
     """Keep full-resolution predictions and ground truth for one validation image at a time."""
     print("검증 점수 계산 중", flush=True)
     canny, baseline = [], []
@@ -640,7 +710,7 @@ def validate_window(args, prepared, scorer, before_threshold):
             baseline.append(evaluate(args.runner, row, work, "before", "mask", work / "before-input.pgm", reference))
         score = scorer(read_gray(work / "contrast.pgm"))
         for t in VALIDATION_THRESHOLDS:
-            scores[t].append(nn_score(args, row, work, f"trained-{t:.2f}", t, score, reference))
+            scores[t].append(nn_score(args, row, work, f"trained-{t:.2f}", t, score, reference, calibrated))
         del score, reference
     by_threshold = {t: summarize(items) for t, items in scores.items()}
     # Ties keep the threshold closest to the starting DS U-Net threshold (0.5 for a model trained from scratch).
@@ -687,8 +757,12 @@ def train_from_window(args):
     validation = [row for row in rows if row["split"] == "tune"]
     if not training:
         raise ValueError("학습용(train)으로 저장한 샘플이 한 개 이상 필요합니다.")
+    existing, existing_summary = (read_existing_patches(args.existing_dataset) if args.existing_dataset
+                                  else (None, None))
     gpu = torch.cuda.get_device_name(0)
     print(f"{gpu} · 훈련 {len(training)}개 · 검증 {len(validation)}개 · {args.epochs} epochs", flush=True)
+    if existing_summary:
+        print(f"기존 학습 데이터 {existing_summary['train_count']}개를 훈련에만 함께 사용합니다", flush=True)
     prepared = []
     for i, row in enumerate(training):
         # Output paths are independent of filenames or IDs in a user-provided manifest.
@@ -702,7 +776,7 @@ def train_from_window(args):
         import sys
         sys.path.insert(0,str(Path(__file__).resolve().parent))
         from grain_annotation import boundary_mask, starting_model, trained_model, train as train_ds
-        from grain_zpr19 import network_scores
+        from grain_zpr19 import averaged_scores
         if args.ds_checkpoint:
             model, before = trained_model(args.ds_checkpoint, "cuda")
         else:
@@ -712,14 +786,18 @@ def train_from_window(args):
             mask = boundary_mask(model, read_gray(work / "contrast.pgm"), roi, before)
             Image.fromarray(mask.astype(np.uint8) * 255).save(work / "before-input.pgm")
             del mask, roi
-        model, loss = train_ds(args, prepared, args.ds_base, args.ds_head, starting=(model, before))
-        scorer = lambda gray: network_scores(model, gray)
+        model, loss = train_ds(args, prepared, args.ds_base, args.ds_head, starting=(model, before),
+                               existing=existing)
+        # Validation scores the trained model exactly as the analyzer's DS U-Net edge step does.
+        scorer = lambda gray: averaged_scores(model, gray)
+        calibrated = True
         architecture = "DS U-Net"
     else:
         model, loss = train_unet(args, prepared, torch)
         scorer = lambda gray: probability(model, gray, torch)
+        calibrated = False
         architecture = "U-Net"
-    result = validate_window(args, checks, scorer, before) if checks else None
+    result = validate_window(args, checks, scorer, before, calibrated) if checks else None
     del scorer, model
     if result:
         checkpoint = torch.load(args.run / "unet.pt", weights_only=True, map_location="cpu")
@@ -727,7 +805,7 @@ def train_from_window(args):
         save_checkpoint(torch, checkpoint, args.run / "unet.pt")
     json_write(args.run / "training-result.json", {"model": "unet.pt", "architecture":architecture, "source": source, "gpu": gpu,
                "epochs": args.epochs, "seed": args.seed, "loss": loss, "train_count": len(training),
-               "validation_count": len(validation), "validation": result,
+               "validation_count": len(validation), "existing_dataset": existing_summary, "validation": result,
                "sample_ids": [row["id"] for row in training]})
 
 
@@ -738,6 +816,8 @@ def main():
     parser.add_argument("--ds-base", type=Path)
     parser.add_argument("--ds-head", type=Path)
     parser.add_argument("--ds-checkpoint", type=Path)
+    parser.add_argument("--existing-dataset", type=Path,
+                        help="published centerline patch ZIP whose train split joins DS U-Net training only")
     parser.add_argument("--dataset", type=Path, required=True)
     parser.add_argument("--run", type=Path)
     parser.add_argument("--epochs", type=int, default=12)
@@ -763,6 +843,8 @@ def main():
         parser.error("--runner and --run are required for prepare and gpu")
     if args.epochs < 1 or args.batch < 1:
         parser.error("epochs and batch must be positive")
+    if args.existing_dataset and not (args.ds_checkpoint or (args.ds_base and args.ds_head)):
+        parser.error("--existing-dataset requires DS U-Net starting weights")
     args.runner, args.dataset, args.run = (path.resolve() for path in (args.runner, args.dataset, args.run))
     if args.stage == "window":
         train_from_window(args)

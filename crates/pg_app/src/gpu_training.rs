@@ -4,8 +4,8 @@ use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use pg_base::{Obj, Value};
 use pg_session::{EdgeMethod, SessionError, SessionResult};
@@ -51,10 +51,13 @@ fn runtime(dir: &Path) -> SessionResult<(PathBuf,PathBuf)> {
     Ok((python,runner))
 }
 
-fn run_dir() -> SessionResult<PathBuf> {
-    let parent = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir)
-        .join("CuPadGrain").join("training-runs");
-    fs::create_dir_all(&parent).map_err(io_error)?;
+fn user_data_dir() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir)
+        .join("CuPadGrain")
+}
+
+fn unique_dir(parent: &Path) -> SessionResult<PathBuf> {
+    fs::create_dir_all(parent).map_err(io_error)?;
     let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
     for seq in 0..100 {
         let path = parent.join(format!("{time}-{}-{seq}",std::process::id()));
@@ -64,7 +67,64 @@ fn run_dir() -> SessionResult<PathBuf> {
             Err(e) => return Err(io_error(e)),
         }
     }
-    Err(SessionError::storage("새 학습 결과 폴더를 만들 수 없습니다."))
+    Err(SessionError::storage("새 작업 폴더를 만들 수 없습니다."))
+}
+
+/// Training results stay here after the program ends. Each folder holds inputs.json.
+fn run_dir() -> SessionResult<PathBuf> {
+    unique_dir(&user_data_dir().join("training-runs"))
+}
+
+/// File a scratch folder's owner keeps open for its whole lifetime.
+const IN_USE: &str = ".in-use";
+/// A scratch folder without its in-use file is half-created or comes from an older build.
+const UNMARKED_SCRATCH_AGE: Duration = Duration::from_secs(60 * 60);
+/// Versions up to 0.4.23 kept inference copies in training-runs. They never hold inputs.json.
+const LEGACY_SCRATCH_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Opens `path` for writing without sharing, so another open fails while this handle lives (Windows).
+fn open_exclusive(path: &Path, create: bool) -> std::io::Result<File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(create);
+    #[cfg(windows)] {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(0);
+    }
+    options.open(path)
+}
+
+fn older_than(path: &Path, age: Duration) -> bool {
+    fs::metadata(path).and_then(|m| m.modified()).ok()
+        .and_then(|time| time.elapsed().ok())
+        .is_some_and(|elapsed| elapsed > age)
+}
+
+/// Removes work folders left behind by processes that ended without cleanup.
+///
+/// Closing the console window ends the program without running destructors, which used to leave a
+/// 260 MB checkpoint copy per session. A running process keeps its in-use file open, so its folders stay.
+pub fn remove_stale_scratch() {
+    if !cfg!(windows) {
+        return;
+    }
+    if let Ok(entries) = fs::read_dir(user_data_dir().join("scratch")) {
+        for dir in entries.flatten().map(|entry| entry.path()) {
+            let stale = match open_exclusive(&dir.join(IN_USE), false) {
+                Ok(_) => true,
+                Err(e) => e.kind() == std::io::ErrorKind::NotFound && older_than(&dir, UNMARKED_SCRATCH_AGE),
+            };
+            if stale {
+                let _ = fs::remove_dir_all(&dir);
+            }
+        }
+    }
+    if let Ok(entries) = fs::read_dir(user_data_dir().join("training-runs")) {
+        for dir in entries.flatten().map(|entry| entry.path()) {
+            if dir.is_dir() && !dir.join("inputs.json").exists() && older_than(&dir, LEGACY_SCRATCH_AGE) {
+                let _ = fs::remove_dir_all(&dir);
+            }
+        }
+    }
 }
 
 struct Job { child: Child, dir: PathBuf }
@@ -86,16 +146,24 @@ fn checkpoint_dir() -> SessionResult<PathBuf> {
     Ok(app_dir()?.join("cu-ds-model").join("checkpoints"))
 }
 
+fn checkpoint_catalog() -> std::collections::BTreeMap<String, PathBuf> {
+    let mut entries = std::collections::BTreeMap::new();
+    let library = user_data_dir().join("checkpoints");
+    for (prefix, folder) in [("", checkpoint_dir().ok()), ("local/", Some(library))] {
+        let Some(files) = folder.and_then(|dir| fs::read_dir(dir).ok()) else { continue };
+        for item in files.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_file())) {
+            if let Ok(name) = item.file_name().into_string()
+                && name.to_ascii_lowercase().ends_with(".pt")
+            {
+                entries.insert(format!("{prefix}{name}"), item.path());
+            }
+        }
+    }
+    entries
+}
+
 pub fn checkpoint_files() -> Vec<String> {
-    let Some(entries) = checkpoint_dir().ok().and_then(|dir| fs::read_dir(dir).ok()) else {
-        return Vec::new();
-    };
-    let mut names: Vec<String> = entries.flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-        .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|name| name.to_ascii_lowercase().ends_with(".pt")).collect();
-    names.sort();
-    names
+    checkpoint_catalog().into_keys().collect()
 }
 
 struct DsRuntime {
@@ -151,7 +219,7 @@ fn training_command(
 
 /// Foreground entry point used by the portable Windows launcher.
 pub fn training_cli(args: &[OsString]) -> SessionResult<()> {
-    const USAGE: &str = "check  · Python, GPU, 전처리 실행 파일과 가중치 점검\nrun \"데이터셋.zip 또는 manifest.json\" [--epochs 12] [--batch 4] [--checkpoint MODEL.pt]  · DS U-Net 재학습";
+    const USAGE: &str = "check  · Python, GPU, 전처리 실행 파일과 가중치 점검\nrun \"데이터셋.zip 또는 manifest.json\" [--epochs 12] [--batch 4] [--checkpoint MODEL.pt] [--existing-dataset 기존학습.zip]  · DS U-Net 재학습";
     let bad = || SessionError::bad_request(USAGE);
     match args.first().and_then(|s| s.to_str()) {
         None | Some("help" | "--help" | "-h") => { println!("{USAGE}"); Ok(()) }
@@ -159,11 +227,11 @@ pub fn training_cli(args: &[OsString]) -> SessionResult<()> {
             let dir = app_dir()?;
             let (python, runner) = runtime(&dir)?;
             let (base, head) = weights(&dir)?;
-            let work = Scratch(run_dir()?);
-            write_modules(&work.0)?;
+            let work = Scratch::new()?;
+            write_modules(&work.dir)?;
             println!("Python {}\n전처리 {}", python.display(), runner.display());
             let status = Command::new(python).args(["-E", "-P", "-X", "utf8", "-u"])
-                .arg(work.0.join("grain_annotation.py")).arg("--check").arg("--work").arg(&work.0)
+                .arg(work.dir.join("grain_annotation.py")).arg("--check").arg("--work").arg(&work.dir)
                 .arg("--base").arg(base).arg("--head").arg(head).status().map_err(io_error)?;
             if !status.success() {
                 return Err(SessionError::not_ready("CUDA용 PyTorch와 과학 패키지가 설치된 Python 경로(CU_GRAIN_PYTHON), cu-ds-model 폴더를 확인하세요."));
@@ -183,10 +251,16 @@ pub fn training_cli(args: &[OsString]) -> SessionResult<()> {
             let mut epochs = None;
             let mut batch = None;
             let mut checkpoint = None;
+            let mut existing = None;
             for pair in args[2..].chunks(2) {
-                if pair[0] == "--checkpoint" {
+                let file_slot = match pair[0].to_str() {
+                    Some("--checkpoint") => Some(&mut checkpoint),
+                    Some("--existing-dataset") => Some(&mut existing),
+                    _ => None,
+                };
+                if let Some(slot) = file_slot {
                     let path = Path::new(pair.get(1).ok_or_else(bad)?).canonicalize().map_err(io_error)?;
-                    if !path.is_file() || checkpoint.replace(path).is_some() { return Err(bad()); }
+                    if !path.is_file() || slot.replace(path).is_some() { return Err(bad()); }
                     continue;
                 }
                 let (slot, max) = match pair[0].to_str() {
@@ -207,6 +281,8 @@ pub fn training_cli(args: &[OsString]) -> SessionResult<()> {
             let mut cmd = training_command(&python, &runner, &output, epochs.unwrap_or(12),
                 batch.unwrap_or(4), model.as_ref())?;
             if let Some(path) = checkpoint { cmd.arg("--ds-checkpoint").arg(path); }
+            // 기존 학습 데이터 ZIP은 훈련에만 섞고, 검증은 DATASET의 tune 샘플로만 한다.
+            if let Some(path) = existing { cmd.arg("--existing-dataset").arg(path); }
             let mut child = cmd.spawn().map_err(io_error)?;
             // Child::wait closes its own stdin. Retain the writer until the worker exits.
             let _parent_pipe = child.stdin.take();
@@ -220,9 +296,27 @@ pub fn training_cli(args: &[OsString]) -> SessionResult<()> {
     }
 }
 
-struct Scratch(PathBuf);
+/// Private work folder deleted on drop. Its open in-use file marks the owner as alive for
+/// [`remove_stale_scratch`] in later runs.
+struct Scratch {
+    dir: PathBuf,
+    in_use: Option<File>,
+}
+
+impl Scratch {
+    fn new() -> SessionResult<Self> {
+        let dir = unique_dir(&user_data_dir().join("scratch"))?;
+        let in_use = open_exclusive(&dir.join(IN_USE), true).map_err(io_error)?;
+        Ok(Scratch { dir, in_use: Some(in_use) })
+    }
+}
+
 impl Drop for Scratch {
-    fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    fn drop(&mut self) {
+        // Close the unshared handle first. Windows refuses to delete a file that is open without sharing.
+        drop(self.in_use.take());
+        let _ = fs::remove_dir_all(&self.dir);
+    }
 }
 
 fn run_local(python: PathBuf, script: &Path, args: &[&Path], work: &Path) -> SessionResult<()> {
@@ -241,19 +335,19 @@ fn run_local(python: PathBuf, script: &Path, args: &[&Path], work: &Path) -> Ses
 }
 
 pub fn dataset_archive(mut bytes: &[u8]) -> SessionResult<Vec<u8>> {
-    let work = Scratch(run_dir()?);
+    let work = Scratch::new()?;
     let bad = || SessionError::bad_request("샘플 ZIP 묶음의 크기가 잘못되었습니다.");
     let mut index = 0;
     while !bytes.is_empty() {
         let size = bytes.get(..4).and_then(|v| <[u8;4]>::try_from(v).ok()).map(u32::from_le_bytes).ok_or_else(bad)? as usize;
         if index>=500 || size == 0 || size > bytes.len()-4 { return Err(bad()); }
-        fs::write(work.0.join(format!("input-{index:04}.zip")),&bytes[4..4+size]).map_err(io_error)?;
+        fs::write(work.dir.join(format!("input-{index:04}.zip")),&bytes[4..4+size]).map_err(io_error)?;
         bytes = &bytes[4+size..]; index += 1;
     }
-    let script = work.0.join("dataset.py");
+    let script = work.dir.join("dataset.py");
     fs::write(&script,include_str!("../../../tools/grain_dataset_zip.py")).map_err(io_error)?;
-    run_local(python_path(&app_dir()?)?,&script,&[&work.0],&work.0)?;
-    fs::read(work.0.join("dataset.zip")).map_err(io_error)
+    run_local(python_path(&app_dir()?)?,&script,&[&work.dir],&work.dir)?;
+    fs::read(work.dir.join("dataset.zip")).map_err(io_error)
 }
 
 impl Job {
@@ -267,36 +361,76 @@ impl Job {
 }
 
 #[derive(Default)]
-pub struct GpuTraining { job: Mutex<Option<Job>> }
+pub struct GpuTraining {
+    job: Mutex<Option<Job>>,
+    /// Held for each DS U-Net inference. Status polling only takes `job` briefly, so it neither waits
+    /// for inference nor makes an analysis fail.
+    inference: Mutex<()>,
+}
 
 impl GpuTraining {
-    fn reserve_inference(&self) -> SessionResult<MutexGuard<'_, Option<Job>>> {
-        let mut gpu = self.job.try_lock().map_err(|_| SessionError::not_ready("다른 모델 작업이 진행 중입니다."))?;
-        if let Some(training) = gpu.as_mut() && training.state()? == "running" {
+    fn job_slot(&self) -> MutexGuard<'_, Option<Job>> {
+        self.job.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Waits for earlier DS U-Net inference so analyses and CNN drafts take turns on the GPU.
+    fn reserve_inference(&self) -> SessionResult<MutexGuard<'_, ()>> {
+        let gpu = self.inference.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(training) = self.job_slot().as_mut() && training.state()? == "running" {
             return Err(SessionError::not_ready("학습이 끝난 뒤 DS U-Net을 실행하세요."));
         }
         Ok(gpu)
     }
 
     pub fn prepare_checkpoint(self: &Arc<Self>, name: &str) -> SessionResult<pg_session::session::BoundaryCheckpoint> {
-        // Enumerate regular files to exclude path components and links supplied via the API.
-        if !checkpoint_files().iter().any(|n| n == name) {
-            return Err(SessionError::bad_request("실행 파일 옆 cu-ds-model/checkpoints에서 .pt 파일을 선택하세요."));
+        let source = checkpoint_catalog().remove(name)
+            .ok_or_else(|| SessionError::bad_request("가중치 파일을 찾을 수 없습니다. 내 PC에서 다시 선택하세요."))?;
+        let snapshot = Scratch::new()?;
+        fs::copy(source, snapshot.dir.join("model.pt")).map_err(io_error)?;
+        self.bind_checkpoint(snapshot, name, false)
+    }
+
+    pub fn import_checkpoint(self: &Arc<Self>, name: &str, bytes: Vec<u8>) -> SessionResult<pg_session::session::BoundaryCheckpoint> {
+        if !name.to_ascii_lowercase().ends_with(".pt") || bytes.is_empty() {
+            return Err(SessionError::bad_request("DS U-Net 전체 가중치(.pt)를 선택하세요."));
         }
-        let snapshot = Scratch(run_dir()?);
-        let model = snapshot.0.join("model.pt");
-        fs::copy(checkpoint_dir()?.join(name), &model).map_err(io_error)?;
-        write_modules(&snapshot.0)?;
-        run_local(python_path(&app_dir()?)?, &snapshot.0.join("grain_annotation.py"),
-            &[Path::new("--inspect-checkpoint"), Path::new("--checkpoint"), &model, Path::new("--work"), &snapshot.0],
-            &snapshot.0)?;
-        let sha256 = fs::read_to_string(snapshot.0.join("sha256.txt")).map_err(io_error)?;
+        let snapshot = Scratch::new()?;
+        fs::write(snapshot.dir.join("model.pt"), bytes).map_err(io_error)?;
+        self.bind_checkpoint(snapshot, name, true)
+    }
+
+    fn bind_checkpoint(self: &Arc<Self>, snapshot: Scratch, name: &str, imported: bool) -> SessionResult<pg_session::session::BoundaryCheckpoint> {
+        let model = snapshot.dir.join("model.pt");
+        write_modules(&snapshot.dir)?;
+        run_local(python_path(&app_dir()?)?, &snapshot.dir.join("grain_annotation.py"),
+            &[Path::new("--inspect-checkpoint"), Path::new("--checkpoint"), &model, Path::new("--work"), &snapshot.dir],
+            &snapshot.dir)?;
+        let sha256 = fs::read_to_string(snapshot.dir.join("sha256.txt")).map_err(io_error)?;
+        let name = if imported {
+            let stem = Path::new(name).file_stem().and_then(|s| s.to_str()).unwrap_or("model");
+            let stem: String = stem.chars().take(64).map(|c| {
+                if c.is_alphanumeric() || matches!(c, '-' | '_' | ' ') { c } else { '_' }
+            }).collect();
+            let filename = format!("{sha256}--{stem}.pt");
+            let library = user_data_dir().join("checkpoints");
+            fs::create_dir_all(&library).map_err(io_error)?;
+            // Publish a complete independent copy. Windows readers keep using their own snapshot.
+            let dest = library.join(&filename);
+            if !dest.is_file() {
+                let staged = snapshot.dir.join("validated.pt");
+                fs::copy(&model, &staged).map_err(io_error)?;
+                if let Err(err) = fs::rename(&staged, &dest) && !dest.is_file() {
+                    return Err(io_error(err));
+                }
+            }
+            format!("local/{filename}")
+        } else { name.to_owned() };
         let training = Arc::clone(self);
         Ok(pg_session::session::BoundaryCheckpoint {
-            name: name.to_owned(), sha256,
+            name, sha256,
             detector: Arc::new(move |method, image, roi, cutoff| {
                 training.boundaries_with_model(method, (image.w, image.h), &image.data, &roi.data, cutoff,
-                    Some(&snapshot.0.join("model.pt"))).map_err(|e| e.message)
+                    Some(&snapshot.dir.join("model.pt"))).map_err(|e| e.message)
             }),
         })
     }
@@ -314,16 +448,16 @@ impl GpuTraining {
     ) -> SessionResult<Vec<u8>> {
         let runtime = ds_runtime(method)?;
         let _slot = self.reserve_inference()?;
-        let work = Scratch(run_dir()?);
-        write_modules(&work.0)?;
+        let work = Scratch::new()?;
+        write_modules(&work.dir)?;
         {
-            let mut file = File::create(work.0.join("contrast.pgm")).map_err(io_error)?;
+            let mut file = File::create(work.dir.join("contrast.pgm")).map_err(io_error)?;
             write!(file, "P5\n{width} {height}\n255\n").map_err(io_error)?;
             file.write_all(contrast).map_err(io_error)?;
         }
-        fs::write(work.0.join("roi.raw"), roi).map_err(io_error)?;
+        fs::write(work.dir.join("roi.raw"), roi).map_err(io_error)?;
         let cutoff = cutoff.to_string();
-        let mut args = vec![Path::new("--detect"), Path::new(method.id()), Path::new("--work"), &work.0,
+        let mut args = vec![Path::new("--detect"), Path::new(method.id()), Path::new("--work"), &work.dir,
             Path::new("--threshold"), Path::new(&cutoff)];
         if let Some(model) = checkpoint {
             args.extend([Path::new("--checkpoint"), model]);
@@ -331,8 +465,8 @@ impl GpuTraining {
         if let Some((base, head)) = &runtime.weights {
             args.extend([Path::new("--base"), base.as_path(), Path::new("--head"), head.as_path()]);
         }
-        run_local(runtime.python, &work.0.join("grain_annotation.py"), &args, &work.0)?;
-        let output = File::open(work.0.join("edges.raw")).map_err(io_error)?;
+        run_local(runtime.python, &work.dir.join("grain_annotation.py"), &args, &work.dir)?;
+        let output = File::open(work.dir.join("edges.raw")).map_err(io_error)?;
         let mut bytes = Vec::with_capacity(contrast.len());
         output.take(contrast.len() as u64 + 1).read_to_end(&mut bytes).map_err(io_error)?;
         Ok(bytes)
@@ -345,17 +479,17 @@ impl GpuTraining {
         let (python,runner) = runtime(&dir)?;
         let (base,head) = weights(&dir)?;
         let _slot = self.reserve_inference()?;
-        let work = Scratch(run_dir()?);
+        let work = Scratch::new()?;
         let prefix = format!("P5\n{} {}\n255\n",job.width,job.height).into_bytes();
         let mut gray = prefix.clone(); gray.extend_from_slice(job.gray);
         let mut roi = prefix; roi.extend(job.labels.as_chunks::<4>().0.iter().map(|w| if *w == [0;4] { 0 } else { 255 }));
-        fs::write(work.0.join("image.pgm"),gray).map_err(io_error)?;
-        fs::write(work.0.join("roi.pgm"),roi).map_err(io_error)?;
-        fs::write(work.0.join("sample.json"),Obj::new().put("px_w_nm",w_nm).put("px_h_nm",h_nm).build().to_json()).map_err(io_error)?;
-        write_modules(&work.0)?;
-        run_local(python,&work.0.join("grain_annotation.py"),&[Path::new("--work"),&work.0,Path::new("--runner"),&runner,
-            Path::new("--base"),&base,Path::new("--head"),&head],&work.0)?;
-        let labels = fs::read(work.0.join("proposal/labels.u32")).map_err(io_error)?;
+        fs::write(work.dir.join("image.pgm"),gray).map_err(io_error)?;
+        fs::write(work.dir.join("roi.pgm"),roi).map_err(io_error)?;
+        fs::write(work.dir.join("sample.json"),Obj::new().put("px_w_nm",w_nm).put("px_h_nm",h_nm).build().to_json()).map_err(io_error)?;
+        write_modules(&work.dir)?;
+        run_local(python,&work.dir.join("grain_annotation.py"),&[Path::new("--work"),&work.dir,Path::new("--runner"),&runner,
+            Path::new("--base"),&base,Path::new("--head"),&head],&work.dir)?;
+        let labels = fs::read(work.dir.join("proposal/labels.u32")).map_err(io_error)?;
         if labels.len()!=job.labels.len() { return Err(SessionError::internal("CNN 초안의 크기가 다릅니다.")); }
         Ok(labels)
     }
@@ -394,10 +528,18 @@ impl GpuTraining {
             }
             _ => return Err(bad()),
         };
-        let mut slot = self.job.lock().unwrap_or_else(|e| e.into_inner());
+        let mut slot = self.job_slot();
         if let Some(job) = slot.as_mut() && job.state()? == "running" {
             return Err(SessionError::not_ready("GPU 학습이 이미 진행 중입니다."));
         }
+        // Held until the worker starts, so no inference begins in between.
+        let _gpu = match self.inference.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                return Err(SessionError::not_ready("DS U-Net 분석이 끝난 뒤 학습을 시작하세요."));
+            }
+        };
         let model = match config.get("model").and_then(Value::as_str) {
             Some("ds-unet") => Some(weights(&dir)?),
             None | Some("local-unet") => None,
@@ -423,7 +565,7 @@ impl GpuTraining {
 
     pub fn status(&self) -> SessionResult<Value> {
         let mut info = Obj::new().put("example",sample_dataset(&app_dir()?).is_some());
-        let mut slot = self.job.lock().unwrap_or_else(|e| e.into_inner());
+        let mut slot = self.job_slot();
         if let Some(job) = slot.as_mut() {
             let state = job.state()?;
             let mut log = File::open(job.dir.join("training.log")).map_err(io_error)?;
@@ -442,7 +584,7 @@ impl GpuTraining {
     }
 
     fn finished_file(&self, id: Option<&str>, file: &str) -> SessionResult<Vec<u8>> {
-        let mut slot = self.job.lock().unwrap_or_else(|e| e.into_inner());
+        let mut slot = self.job_slot();
         if let Some(job) = slot.as_mut() && id.is_some() && id == job.dir.file_name().and_then(|n| n.to_str())
             && job.state()? == "done" {
             return fs::read(job.dir.join(file)).map_err(io_error);

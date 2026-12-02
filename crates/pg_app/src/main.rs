@@ -34,6 +34,10 @@ fn install_panic_hook() {
 }
 
 fn run_server(opts: &ServeOptions, training: bool) -> Result<(), String> {
+    // 지난 실행이 콘솔 창 닫기로 끝나며 남긴 임시 작업 폴더를 지운다. 화면을 늦게 열지 않게 따로 돈다.
+    let _ = std::thread::Builder::new()
+        .name("scratch-cleanup".into())
+        .spawn(pg_app::remove_stale_scratch);
     let log: pg_httpd::LogFn = Arc::new(|kind: LogKind, message: &str| match kind {
         LogKind::Access => {}
         LogKind::Rejected => println!("[거절] {message}"),
