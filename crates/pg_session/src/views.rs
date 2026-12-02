@@ -395,18 +395,27 @@ impl Session {
         let mut cases = Obj::new();
         let mut methods = Obj::new();
         let mut contrasts = Obj::new();
+        let mut checkpoints = Obj::new();
+        let mut profiles = Obj::new();
         for case in [Case::Case1, Case::Case2] {
             if self.images.values().any(|e| e.analyzable() && e.case() == Some(case)) {
                 let settings = self.settings(case);
                 cases.set(case.id(), settings.edge_sensitivity);
                 methods.set(case.id(), settings.edge_method.id());
                 contrasts.set(case.id(), self.contrast_profile(case).id());
+                if let Some(model) = self.checkpoints.get(&case) {
+                    checkpoints.set(case.id(), &model.name);
+                }
+                profiles.set(case.id(), self.weak_profile.contains(&case));
             }
         }
         Obj::new()
             .put("default", pg_pipeline::Settings::default().edge_sensitivity)
             .put("cases", cases.build())
             .put("methods", methods.build())
+            .put("checkpoint_files", Value::Arr(self.checkpoint_choices.iter().map(Value::from).collect()))
+            .put("checkpoints", checkpoints.build())
+            .put("weak_profiles", profiles.build())
             .put("contrasts", contrasts.build())
             .put("contrast_choices", Value::Arr(crate::ContrastProfile::ALL.iter().map(|p|
                 Obj::new().put("value", p.id()).put("label", p.label()).build()

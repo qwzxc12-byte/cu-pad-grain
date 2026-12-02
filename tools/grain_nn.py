@@ -698,12 +698,15 @@ def train_from_window(args):
         print(f"전처리 {i + 1}/{len(training)}", flush=True)
     checks = prepare_validation(args, validation)
     before = None
-    if args.ds_base and args.ds_head:
+    if args.ds_checkpoint or (args.ds_base and args.ds_head):
         import sys
         sys.path.insert(0,str(Path(__file__).resolve().parent))
-        from grain_annotation import boundary_mask, starting_model, train as train_ds
+        from grain_annotation import boundary_mask, starting_model, trained_model, train as train_ds
         from grain_zpr19 import network_scores
-        model, before = starting_model(args.ds_base, args.ds_head)
+        if args.ds_checkpoint:
+            model, before = trained_model(args.ds_checkpoint, "cuda")
+        else:
+            model, before = starting_model(args.ds_base, args.ds_head)
         for row, work in checks:
             roi = read_gray(row["path"] / "roi.pgm") != 0
             mask = boundary_mask(model, read_gray(work / "contrast.pgm"), roi, before)
@@ -734,6 +737,7 @@ def main():
     parser.add_argument("--runner", type=Path)
     parser.add_argument("--ds-base", type=Path)
     parser.add_argument("--ds-head", type=Path)
+    parser.add_argument("--ds-checkpoint", type=Path)
     parser.add_argument("--dataset", type=Path, required=True)
     parser.add_argument("--run", type=Path)
     parser.add_argument("--epochs", type=int, default=12)

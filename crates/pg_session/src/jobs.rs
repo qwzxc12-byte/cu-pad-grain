@@ -234,12 +234,19 @@ impl Session {
             edge_method: self.edge_methods.get(&case).copied().unwrap_or_default(),
             edge_sensitivity: self.edge_sensitivity.get(&case)
                 .map_or(defaults.edge_sensitivity, |&v| f64::from(v)),
-            restore_enclosed_pieces: false,
-            merge_weak: false,
-            min_grain_area_px: 0,
-            min_grain_area_pct: 0.0,
+            checkpoint_sha256: self.checkpoints.get(&case).map(|m| m.sha256.clone()),
             ..defaults
         };
+        if self.weak_profile.contains(&case) {
+            // The experiment used the evaluation runner defaults with these two overrides.
+            settings.seed_depth = 0.5;
+            settings.edge_dilate = 0;
+        } else {
+            settings.restore_enclosed_pieces = false;
+            settings.merge_weak = false;
+            settings.min_grain_area_px = 0;
+            settings.min_grain_area_pct = 0.0;
+        }
         self.contrast_profile(case).apply(&mut settings);
         settings
     }
@@ -279,7 +286,7 @@ impl Session {
         };
         let vk = e.void_key();
         Ok(JobSpec {
-            ds_detector: self.ds_detector.clone(),
+            ds_detector: self.checkpoints.get(&case).map(|m| Arc::clone(&m.detector)).or_else(|| self.ds_detector.clone()),
             key: key_of(e, &settings, outline, bond, vk.as_deref(), px, gm),
             settings,
             outline: outline.clone(),

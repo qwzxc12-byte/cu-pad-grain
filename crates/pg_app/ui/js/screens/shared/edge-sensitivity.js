@@ -4,7 +4,13 @@ import { errorText } from "../../lib/api.js";
 const cases = [["case1", "CASE 1"], ["case2", "CASE 2"]];
 
 function selected(config, key) {
-    return { case: key, method: config.methods[key], contrast: config.contrasts[key], value: config.cases[key] };
+    return { case: key, method: config.methods[key], contrast: config.contrasts[key], value: config.cases[key],
+        checkpoint: config.checkpoints?.[key] || "", weak_profile: !!config.weak_profiles?.[key] };
+}
+
+function changed(config, draft) {
+    const saved = selected(config, draft.case);
+    return Object.keys(saved).some(key => draft[key] !== saved[key]);
 }
 
 function settingsFields(ui, config, key, onEdit = () => {}) {
@@ -16,6 +22,20 @@ function settingsFields(ui, config, key, onEdit = () => {}) {
     });
     method.select.setAttribute("aria-describedby", method.select.getAttribute("aria-describedby") + " " + hint.id);
     method.el.append(hint);
+    const files = config.checkpoint_files || [];
+    const checkpoint = ui.select({
+        label: "학습한 가중치 파일", value: initial.checkpoint || files[0] || "",
+        options: files.length ? files.map(name => ({ value: name, label: name }))
+            : [{ value: "", label: "가중치 파일이 없습니다" }],
+        hint: "회사에서 만든 unet.pt는 실행 파일 옆 cu-ds-model/checkpoints 폴더에 넣고 분석기를 다시 여세요.",
+        onChange: onEdit
+    });
+    const profile = ui.select({
+        label: "결정립 후처리", value: initial.weak_profile ? "weak" : "default",
+        options: [{ value: "default", label: "기본 분석 설정" }, { value: "weak", label: "약경계 실험 설정" }],
+        hint: "약경계 실험 설정은 논문 Cu 영상에서 비교한 병합 조건과 씨앗 깊이 0.5 px, 경계 팽창 0 px를 적용합니다.",
+        onChange: onEdit
+    });
     const contrast = ui.select({
         label: "명암 대비 보정", options: config.contrast_choices, value: initial.contrast, onChange: onEdit,
         help: "작은 타일은 64화소 단위로 명암을 보정합니다. 약한 단차 강조는 ROI에서 반복되는 작은 밝기 차이를 더 벌립니다."
@@ -26,20 +46,24 @@ function settingsFields(ui, config, key, onEdit = () => {}) {
         hint: "높일수록 약한 경계도 후보에 포함합니다.", onInput: onEdit, onChange: onEdit
     });
     function describe(value) {
+        checkpoint.el.hidden = value !== "ds_checkpoint";
+        profile.el.hidden = !value.startsWith("ds_");
         hint.textContent = value === "ds_unet_initial"
             ? "학습 이력이 없는 모델로 실행합니다. 고정 시드로 초기화하며 결정립 경계 정확도는 검증되지 않았습니다. 로컬 PyTorch 환경이 필요합니다."
             : value === "ds_unet_adapted"
                 ? "배포한 DS.pt와 best-head.pt로 실행합니다. 로컬 PyTorch 환경이 필요합니다."
-                : "";
+                : value === "ds_checkpoint" ? "민감도 40은 파일에 저장된 경계 문턱을 사용합니다." : "";
         hint.hidden = !hint.textContent;
     }
     describe(initial.method);
     return {
-        el: h("div", { class: "edge-fields" }, method.el, contrast.el, slider.el),
+        el: h("div", { class: "edge-fields" }, method.el, checkpoint.el, profile.el, contrast.el, slider.el),
         showError(message) { method.setError(message); method.select.focus(); },
-        values: () => ({ case: key, method: method.get(), contrast: contrast.get(), value: slider.get() }),
+        values: () => ({ case: key, method: method.get(), contrast: contrast.get(), value: slider.get(),
+            checkpoint: method.get() === "ds_checkpoint" ? checkpoint.get() : "",
+            weak_profile: method.get().startsWith("ds_") && profile.get() === "weak" }),
         setDisabled(disabled) {
-            method.select.disabled = contrast.select.disabled = disabled;
+            method.select.disabled = checkpoint.select.disabled = profile.select.disabled = contrast.select.disabled = disabled;
             slider.setDisabled(disabled);
         }
     };
@@ -57,7 +81,7 @@ export function analysisPlan(ctx, onEdit) {
         if (!config) return [];
         return [...rows.values()].map(row => row.fields.values()).filter(draft =>
             Number.isFinite(config.cases[draft.case]) &&
-            (draft.method !== config.methods[draft.case] || draft.contrast !== config.contrasts[draft.case] || draft.value !== config.cases[draft.case]));
+            changed(config, draft));
     }
     return {
         el, changes,
@@ -113,7 +137,7 @@ export function sensitivityControls(ctx) {
             async beforeClose(apply) {
                 if (saving) return false;
                 const draft = fields.values();
-                if (!apply || (draft.value === current && draft.method === config.methods[key] && draft.contrast === config.contrasts[key])) return true;
+                if (!apply || !changed(config, draft)) return true;
                 saving = true;
                 fields.setDisabled(true);
                 try {

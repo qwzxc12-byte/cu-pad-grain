@@ -16,13 +16,15 @@ pub enum EdgeMethod {
     TwoScale,
     DsUnetInitial,
     DsUnetAdapted,
+    DsCheckpoint,
 }
 
 impl EdgeMethod {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Canny,
         Self::DsUnetInitial,
         Self::DsUnetAdapted,
+        Self::DsCheckpoint,
         Self::Scharr,
         Self::Farid,
         Self::Morphological,
@@ -33,6 +35,7 @@ impl EdgeMethod {
     fn names(self) -> (&'static str, &'static str) {
         match self {
             Self::Canny => ("canny", "Canny"),
+            Self::DsCheckpoint => ("ds_checkpoint", "DS U-Net · 학습한 가중치 파일"),
             Self::Scharr => ("scharr", "Scharr"),
             Self::Farid => ("farid", "Farid–Simoncelli"),
             Self::Morphological => ("morphological", "형태학적 기울기"),
@@ -57,7 +60,7 @@ impl EdgeMethod {
     pub fn ds_threshold(self, sensitivity: f64) -> Option<f64> {
         let reference = match self {
             Self::DsUnetInitial => 0.5,
-            Self::DsUnetAdapted => 0.65,
+            Self::DsUnetAdapted | Self::DsCheckpoint => 0.65,
             _ => return None,
         };
         Some(if sensitivity <= 40.0 {
@@ -70,7 +73,7 @@ impl EdgeMethod {
     pub fn detect(self, src: &Gray8, low: f64, high: f64, l2: bool) -> Result<Mask, PipelineError> {
         use GradientOperator::{Farid, Morphological, Scharr};
         let edges = match self {
-            Self::DsUnetInitial | Self::DsUnetAdapted => {
+            Self::DsUnetInitial | Self::DsUnetAdapted | Self::DsCheckpoint => {
                 return Err(PipelineError::DsInference("DS U-Net 실행 환경이 연결되지 않았습니다.".into()));
             }
             Self::Canny => pg_edge::canny(src, low, high, l2)?,

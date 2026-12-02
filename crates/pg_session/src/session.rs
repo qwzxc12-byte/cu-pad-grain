@@ -65,6 +65,13 @@ pub(crate) struct Progress {
     pub(crate) failed: usize,
 }
 
+#[derive(Clone)]
+pub struct BoundaryCheckpoint {
+    pub name: String,
+    pub sha256: String,
+    pub detector: Arc<pg_pipeline::pipeline::DsDetector>,
+}
+
 /// 세션.
 pub struct Session {
     pub(crate) clock: Arc<dyn Clock>,
@@ -77,6 +84,9 @@ pub struct Session {
     pub(crate) edge_sensitivity: BTreeMap<Case, u8>,
     pub(crate) edge_methods: BTreeMap<Case, pg_pipeline::EdgeMethod>,
     pub(crate) ds_detector: Option<Arc<pg_pipeline::pipeline::DsDetector>>,
+    pub(crate) checkpoints: BTreeMap<Case, BoundaryCheckpoint>,
+    pub(crate) checkpoint_choices: Vec<String>,
+    pub(crate) weak_profile: BTreeSet<Case>,
     contrast_profiles: BTreeMap<Case, ContrastProfile>,
     pub(crate) stage: Stage,
     pub(crate) images: BTreeMap<String, ImageEntry>,
@@ -155,6 +165,9 @@ impl Session {
             edge_sensitivity: BTreeMap::new(),
             edge_methods: BTreeMap::new(),
             ds_detector: None,
+            checkpoints: BTreeMap::new(),
+            checkpoint_choices: Vec::new(),
+            weak_profile: BTreeSet::new(),
             contrast_profiles: BTreeMap::new(),
             stage: Stage::Collect,
             images: BTreeMap::new(),
@@ -165,6 +178,10 @@ impl Session {
             running: None,
             example_loaded: false,
         }
+    }
+
+    pub fn set_checkpoint_choices(&mut self, names: Vec<String>) {
+        self.checkpoint_choices = names;
     }
 
     pub fn set_ds_detector(&mut self, detector: Arc<pg_pipeline::pipeline::DsDetector>) {
@@ -618,6 +635,8 @@ impl Session {
         self.edge_sensitivity.clear();
         self.edge_methods.clear();
         self.contrast_profiles.clear();
+        self.checkpoints.clear();
+        self.weak_profile.clear();
         self.example_loaded = false;
         Ok(())
     }
@@ -1010,7 +1029,7 @@ impl Session {
         for entry in self.images.values_mut() {
             if matches!(entry.analysis, AnalysisSlot::Failed { .. })
                 && matches!(entry.case().and_then(|case| self.edge_methods.get(&case)),
-                    Some(pg_pipeline::EdgeMethod::DsUnetInitial | pg_pipeline::EdgeMethod::DsUnetAdapted))
+                    Some(pg_pipeline::EdgeMethod::DsUnetInitial | pg_pipeline::EdgeMethod::DsUnetAdapted | pg_pipeline::EdgeMethod::DsCheckpoint))
             {
                 entry.analysis = AnalysisSlot::None;
             }
@@ -1053,6 +1072,13 @@ impl Session {
         &mut self, case: Case, value: f64, method: Option<pg_pipeline::EdgeMethod>,
         contrast: Option<ContrastProfile>,
     ) -> SessionResult<()> {
+        self.set_boundary_plan(case, value, method, contrast, None, None)
+    }
+
+    pub fn set_boundary_plan(
+        &mut self, case: Case, value: f64, method: Option<pg_pipeline::EdgeMethod>,
+        contrast: Option<ContrastProfile>, checkpoint: Option<BoundaryCheckpoint>, weak: Option<bool>,
+    ) -> SessionResult<()> {
         self.require_stage(&[Stage::Roi, Stage::Results], "경계 검출 설정")?;
         if !(0.0..=100.0).contains(&value) || value.fract() != 0.0 {
             return Err(SessionError::bad_request("경계 민감도는 0~100 사이의 정수로 넣어 주세요."));
@@ -1064,7 +1090,20 @@ impl Session {
         let method = method.unwrap_or(current.edge_method);
         let previous_contrast = self.contrast_profile(case);
         let contrast = contrast.unwrap_or(previous_contrast);
-        if current.edge_sensitivity != value || current.edge_method != method || contrast != previous_contrast {
+        let using_file = method == pg_pipeline::EdgeMethod::DsCheckpoint;
+        let selected = if using_file {
+            Some(checkpoint.or_else(|| self.checkpoints.get(&case).cloned())
+                .ok_or_else(|| SessionError::bad_request("학습한 가중치 파일을 선택하세요."))?)
+        } else { None };
+        let weak = method.ds_threshold(value).is_some() && weak.unwrap_or(self.weak_profile.contains(&case));
+        fn identity(model: &BoundaryCheckpoint) -> (&str, &str) { (&model.name, &model.sha256) }
+        if current.edge_sensitivity != value || current.edge_method != method || contrast != previous_contrast
+            || selected.as_ref().map(identity) != self.checkpoints.get(&case).map(identity)
+            || weak != self.weak_profile.contains(&case)
+        {
+            if let Some(model) = selected { self.checkpoints.insert(case, model); }
+            else { self.checkpoints.remove(&case); }
+            if weak { self.weak_profile.insert(case); } else { self.weak_profile.remove(&case); }
             self.contrast_profiles.insert(case, contrast);
             self.edge_methods.insert(case, method);
             self.edge_sensitivity.insert(case, value as u8);

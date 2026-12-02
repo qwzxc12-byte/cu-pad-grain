@@ -67,6 +67,8 @@ pub struct Settings {
     pub edge_sensitivity: f64,
     /// 대비 보정 영상에서 경계 후보를 찾는 방법.
     pub edge_method: EdgeMethod,
+    /// Content identity of a locally selected DS checkpoint.
+    pub checkpoint_sha256: Option<String>,
     /// 최소 grain 크기(화소 넓이). 이보다 작은 영역은 이웃에 합친다. 0과 1은 합치지 않음.
     pub min_grain_area_px: u32,
     /// 약한 경계 합치기(켬/끔).
@@ -152,6 +154,7 @@ impl Default for Settings {
             // 평균 절편 오차는 이 값에서 커진다(docs/경계인식-기준마스크-시험.md).
             edge_sensitivity: 40.0,
             edge_method: EdgeMethod::Canny,
+            checkpoint_sha256: None,
             min_grain_area_px: seg.min_area_px,
             merge_weak: seg.merge_weak,
             destripe_strength: 1.0,
@@ -1049,6 +1052,9 @@ impl Settings {
     /// JSON으로 내보낸다: `{"schema_version": 1, "values": {키: 값, ...}}`. 키 순서는 설정 표 순서다.
     pub fn to_json(&self) -> Value {
         let mut values = Obj::new();
+        if let Some(id) = &self.checkpoint_sha256 {
+            values.set("checkpoint_sha256", id);
+        }
         for def in DEFS {
             values.set(def.key, (def.get)(self).to_json());
         }
@@ -1094,6 +1100,12 @@ impl Settings {
                 })?;
         let mut s = Settings::default();
         for (key, val) in values {
+            if key == "checkpoint_sha256" {
+                let id = val.as_str().filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .ok_or(SettingsError::NotSettings { reason: "가중치 SHA-256 값이 올바르지 않습니다." })?;
+                s.checkpoint_sha256 = Some(id.to_owned());
+                continue;
+            }
             let Some(def) = find_def(key) else {
                 continue;
             };
@@ -1135,6 +1147,9 @@ impl Settings {
     /// 스키마 버전도 들어간다. 캐시 열쇠와 설정 버전 표시에 쓴다.
     pub fn fingerprint(&self) -> String {
         let mut f = Fingerprinter::new();
+        if let Some(id) = &self.checkpoint_sha256 {
+            f.str("checkpoint_sha256").str(id);
+        }
         f.str("pg_pipeline.settings").u64(u64::from(SCHEMA_VERSION));
         for def in DEFS {
             // Canny 설정의 지문은 검출 방법을 추가하기 전 버전과 같게 유지한다.

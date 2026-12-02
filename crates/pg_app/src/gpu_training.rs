@@ -4,7 +4,7 @@ use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use pg_base::{Obj, Value};
@@ -82,6 +82,22 @@ fn weights(dir: &Path) -> SessionResult<(PathBuf,PathBuf)> {
     Ok((base,head))
 }
 
+fn checkpoint_dir() -> SessionResult<PathBuf> {
+    Ok(app_dir()?.join("cu-ds-model").join("checkpoints"))
+}
+
+pub fn checkpoint_files() -> Vec<String> {
+    let Some(entries) = checkpoint_dir().ok().and_then(|dir| fs::read_dir(dir).ok()) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries.flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|name| name.to_ascii_lowercase().ends_with(".pt")).collect();
+    names.sort();
+    names
+}
+
 struct DsRuntime {
     python: PathBuf,
     weights: Option<(PathBuf, PathBuf)>,
@@ -91,7 +107,7 @@ fn ds_runtime(method: EdgeMethod) -> SessionResult<DsRuntime> {
     let dir = app_dir()?;
     let python = python_path(&dir)?;
     let weights = match method {
-        EdgeMethod::DsUnetInitial => None,
+        EdgeMethod::DsUnetInitial | EdgeMethod::DsCheckpoint => None,
         EdgeMethod::DsUnetAdapted => Some(weights(&dir)?),
         _ => return Err(SessionError::bad_request("DS U-Net 가중치를 선택하세요.")),
     };
@@ -135,7 +151,7 @@ fn training_command(
 
 /// Foreground entry point used by the portable Windows launcher.
 pub fn training_cli(args: &[OsString]) -> SessionResult<()> {
-    const USAGE: &str = "check  · Python, GPU, 전처리 실행 파일과 가중치 점검\nrun \"데이터셋.zip 또는 manifest.json\" [--epochs 12] [--batch 4]  · DS U-Net 재학습";
+    const USAGE: &str = "check  · Python, GPU, 전처리 실행 파일과 가중치 점검\nrun \"데이터셋.zip 또는 manifest.json\" [--epochs 12] [--batch 4] [--checkpoint MODEL.pt]  · DS U-Net 재학습";
     let bad = || SessionError::bad_request(USAGE);
     match args.first().and_then(|s| s.to_str()) {
         None | Some("help" | "--help" | "-h") => { println!("{USAGE}"); Ok(()) }
@@ -166,7 +182,13 @@ pub fn training_cli(args: &[OsString]) -> SessionResult<()> {
             } else { return Err(bad()); };
             let mut epochs = None;
             let mut batch = None;
+            let mut checkpoint = None;
             for pair in args[2..].chunks(2) {
+                if pair[0] == "--checkpoint" {
+                    let path = Path::new(pair.get(1).ok_or_else(bad)?).canonicalize().map_err(io_error)?;
+                    if !path.is_file() || checkpoint.replace(path).is_some() { return Err(bad()); }
+                    continue;
+                }
                 let (slot, max) = match pair[0].to_str() {
                     Some("--epochs") => (&mut epochs, 1000),
                     Some("--batch") => (&mut batch, 4),
@@ -178,12 +200,13 @@ pub fn training_cli(args: &[OsString]) -> SessionResult<()> {
             }
             let dir = app_dir()?;
             let (python, runner) = runtime(&dir)?;
-            let model = weights(&dir)?;
+            let model = if checkpoint.is_none() { Some(weights(&dir)?) } else { None };
             let output = run_dir()?;
             println!("학습 결과 폴더 · {}", output.display());
             fs::write(output.join("inputs.json"), request.build().to_json()).map_err(io_error)?;
             let mut cmd = training_command(&python, &runner, &output, epochs.unwrap_or(12),
-                batch.unwrap_or(4), Some(&model))?;
+                batch.unwrap_or(4), model.as_ref())?;
+            if let Some(path) = checkpoint { cmd.arg("--ds-checkpoint").arg(path); }
             let mut child = cmd.spawn().map_err(io_error)?;
             // Child::wait closes its own stdin. Retain the writer until the worker exits.
             let _parent_pipe = child.stdin.take();
@@ -255,9 +278,39 @@ impl GpuTraining {
         Ok(gpu)
     }
 
+    pub fn prepare_checkpoint(self: &Arc<Self>, name: &str) -> SessionResult<pg_session::session::BoundaryCheckpoint> {
+        // Enumerate regular files to exclude path components and links supplied via the API.
+        if !checkpoint_files().iter().any(|n| n == name) {
+            return Err(SessionError::bad_request("실행 파일 옆 cu-ds-model/checkpoints에서 .pt 파일을 선택하세요."));
+        }
+        let snapshot = Scratch(run_dir()?);
+        let model = snapshot.0.join("model.pt");
+        fs::copy(checkpoint_dir()?.join(name), &model).map_err(io_error)?;
+        write_modules(&snapshot.0)?;
+        run_local(python_path(&app_dir()?)?, &snapshot.0.join("grain_annotation.py"),
+            &[Path::new("--inspect-checkpoint"), Path::new("--checkpoint"), &model, Path::new("--work"), &snapshot.0],
+            &snapshot.0)?;
+        let sha256 = fs::read_to_string(snapshot.0.join("sha256.txt")).map_err(io_error)?;
+        let training = Arc::clone(self);
+        Ok(pg_session::session::BoundaryCheckpoint {
+            name: name.to_owned(), sha256,
+            detector: Arc::new(move |method, image, roi, cutoff| {
+                training.boundaries_with_model(method, (image.w, image.h), &image.data, &roi.data, cutoff,
+                    Some(&snapshot.0.join("model.pt"))).map_err(|e| e.message)
+            }),
+        })
+    }
+
     pub fn boundaries(
         &self, method: EdgeMethod, (width, height): (usize, usize),
         contrast: &[u8], roi: &[u8], cutoff: f64,
+    ) -> SessionResult<Vec<u8>> {
+        self.boundaries_with_model(method, (width, height), contrast, roi, cutoff, None)
+    }
+
+    fn boundaries_with_model(
+        &self, method: EdgeMethod, (width, height): (usize, usize), contrast: &[u8],
+        roi: &[u8], cutoff: f64, checkpoint: Option<&Path>,
     ) -> SessionResult<Vec<u8>> {
         let runtime = ds_runtime(method)?;
         let _slot = self.reserve_inference()?;
@@ -272,6 +325,9 @@ impl GpuTraining {
         let cutoff = cutoff.to_string();
         let mut args = vec![Path::new("--detect"), Path::new(method.id()), Path::new("--work"), &work.0,
             Path::new("--threshold"), Path::new(&cutoff)];
+        if let Some(model) = checkpoint {
+            args.extend([Path::new("--checkpoint"), model]);
+        }
         if let Some((base, head)) = &runtime.weights {
             args.extend([Path::new("--base"), base.as_path(), Path::new("--head"), head.as_path()]);
         }

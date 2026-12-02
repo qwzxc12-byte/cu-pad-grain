@@ -35,6 +35,20 @@ def boundary_mask(model, gray, roi, threshold):
     return skeletonize((scores >= threshold) & roi)
 
 
+def trained_model(path, device):
+    if path is None:
+        raise ValueError("학습한 .pt 파일을 선택하세요.")
+    state = torch.load(path, weights_only=True, map_location="cpu")
+    if not isinstance(state, dict) or state.get("architecture") != "GrainBoundaryDS" or "state_dict" not in state:
+        raise ValueError("GrainBoundaryDS 형식의 전체 가중치 파일이 필요합니다.")
+    model = GrainBoundaryDS()
+    model.load_state_dict(state["state_dict"], strict=True)
+    threshold = float(state.get("threshold", state.get("starting_threshold", 0.65)))
+    if not np.isfinite(threshold) or not 0 <= threshold <= 1:
+        raise ValueError("저장된 가중치의 경계 문턱을 확인하세요.")
+    return model.eval().to(device), threshold
+
+
 def detect(args):
     # Fix the initial weights and CUDA algorithm selection for repeated analyses.
     import os
@@ -45,6 +59,12 @@ def detect(args):
     device = "cuda" if torch.cuda.is_available() else "cpu"
     if args.detect == "ds_unet_initial":
         model = GrainBoundaryDS().eval().to(device)
+    elif args.detect == "ds_checkpoint":
+        model, reference = trained_model(args.checkpoint, device)
+        # The UI maps sensitivity 40 to 0.65. Anchor that point to the checkpoint calibration.
+        cutoff = args.threshold
+        args.threshold = (reference * cutoff / 0.65 if cutoff <= 0.65 else
+                          reference + (1.0 - reference) * (cutoff - 0.65) / 0.35)
     else:
         model, _ = starting_model(args.base, args.head, device)
     gray = read_gray(args.work/"contrast.pgm")
@@ -146,12 +166,18 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--work", type=Path, required=True)
     p.add_argument("--check", action="store_true")
-    p.add_argument("--detect", choices=("ds_unet_initial", "ds_unet_adapted"))
+    p.add_argument("--inspect-checkpoint", action="store_true")
+    p.add_argument("--checkpoint", type=Path)
+    p.add_argument("--detect", choices=("ds_unet_initial", "ds_unet_adapted", "ds_checkpoint"))
     p.add_argument("--threshold", type=float)
     for key in ("runner", "base", "head"):
         p.add_argument("--"+key, type=Path)
     a = p.parse_args()
-    if a.detect != "ds_unet_initial" and (a.base is None or a.head is None):
+    if a.inspect_checkpoint:
+        trained_model(a.checkpoint, "cpu")
+        (a.work / "sha256.txt").write_text(checkpoint_hash(a.checkpoint), encoding="ascii")
+        sys.exit(0)
+    if a.detect not in ("ds_unet_initial", "ds_checkpoint") and (a.base is None or a.head is None):
         p.error("기본 가중치와 합성 학습 가중치가 필요합니다.")
     if a.check:
         model, threshold = starting_model(a.base, a.head)

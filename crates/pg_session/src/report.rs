@@ -546,6 +546,11 @@ pub(crate) fn report_input(s: &Session, max_side: usize, tz: Option<i32>) -> Ses
             } else {
                 format!("{} 민감도 {}", settings.edge_method.label(), settings.edge_sensitivity)
             };
+            let mut label = label;
+            if let Some(model) = s.checkpoints.get(&c) {
+                label.push_str(&format!(" · {} (SHA-256 {})", model.name, model.sha256));
+            }
+            if s.weak_profile.contains(&c) { label.push_str(" · 약경계 실험 설정"); }
             Obj::new()
                 .put("case", c.id())
                 .put("settings", settings.to_json())

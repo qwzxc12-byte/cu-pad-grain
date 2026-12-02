@@ -545,6 +545,9 @@ fn compute_keys(
         f.mask(mask);
     } else if s.edge_method != crate::EdgeMethod::Canny {
         f.str(s.edge_method.id());
+        if let Some(id) = &s.checkpoint_sha256 {
+            f.str(id);
+        }
         if let Some(cutoff) = s.edge_method.ds_threshold(s.edge_sensitivity) {
             f.f64(cutoff).child(&full_fp);
         }

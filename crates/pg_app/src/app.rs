@@ -206,6 +206,7 @@ impl App {
         version: &str,
     ) -> App {
         let training = Arc::new(crate::gpu_training::GpuTraining::default());
+        handle.lock().set_checkpoint_choices(crate::gpu_training::checkpoint_files());
         let inference = Arc::clone(&training);
         handle.lock().set_ds_detector(Arc::new(move |method, image, roi, cutoff| {
             inference.boundaries(method, (image.w, image.h), &image.data, &roi.data, cutoff)
@@ -550,6 +551,10 @@ impl App {
             _ => {}
         }
         let v = body_json(req)?;
+        let checkpoint = if path == "/api/settings/edge-sensitivity"
+            && opt_str(&v, "method")?.as_deref() == Some("ds_checkpoint") {
+            opt_str(&v, "checkpoint")?.map(|name| self.training.prepare_checkpoint(&name)).transpose()?
+        } else { None };
         let mut extra = Obj::new();
         {
             let mut s = self.handle.lock();
@@ -569,7 +574,9 @@ impl App {
                         .map(|id| pg_session::ContrastProfile::from_id(&id)
                             .ok_or_else(|| bad("지원하지 않는 대비 보정 방법입니다.")))
                         .transpose()?;
-                    s.set_boundary_settings(case, req_num(&v, "value")?, method, contrast)?;
+                    let weak = v.get("weak_profile").map(|v| v.as_bool()
+                        .ok_or_else(|| bad("약경계 설정은 true 또는 false여야 합니다."))).transpose()?;
+                    s.set_boundary_plan(case, req_num(&v, "value")?, method, contrast, checkpoint, weak)?;
                 }
                 "/api/image/remove" => s.remove_image(&req_str(&v, "ref")?)?,
                 "/api/setup" => {
