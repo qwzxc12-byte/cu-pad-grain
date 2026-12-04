@@ -13,7 +13,7 @@ dependencies = [
 
 [[package]]
 name = "pg_app"
-version = "0.4.25"
+version = "0.4.26"
 dependencies = [
  "pg_base",
  "pg_codec",
