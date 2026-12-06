@@ -626,7 +626,7 @@ async function startAnalysis() {
         for (const draft of changes) {
             savingCase = draft.case;
             // 가중치 파일은 복사한 뒤 Python으로 형식을 확인하므로 몇 초 걸린다.
-            if (draft.method === "ds_checkpoint") {
+            if (draft.checkpoint || draft.file) {
                 state.ctx.setBusy(draft.file ? "가중치 파일을 읽고 확인하는 중입니다…" : "선택한 가중치 파일을 확인하는 중입니다…");
             }
             const saved = await saveBoundaryPlan(api, draft);

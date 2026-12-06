@@ -221,8 +221,11 @@ PNG 미리보기는 긴 변 기준 최대 640화소이며, Watershed 색상 지�
 분할 과정의 `contrast_label`과 `method_label`은 각각 실제로 사용한 대비 보정과 경계 검출 방법의 표시 이름이다.
 ROI·결과 단계의 세션 보기와 결과 응답에는 `edge_sensitivity`가 있다. `contrasts`는 CASE별 대비 보정 ID, `contrast_choices`는 선택 가능한 대비 보정 목록이다. `methods`는 CASE별 방법 ID, `choices`는 지원 방법의 `value`·`label` 목록이다.
 `ds_unet_initial`은 시드 20261201로 초기화한 미학습 모델을 사용한다. `ds_unet_adapted`는 배포한 `DS.pt`와 `best-head.pt`를 사용한다.
-`ds_checkpoint`는 실행 파일 옆 `cu-ds-model/checkpoints`의 전체 GrainBoundaryDS 가중치를 읽는다. `checkpoint_files`는 실행 시 발견한 이름 목록이다. CASE별 선택은 `checkpoints`와 `weak_profiles`에서 확인한다. 설정 요청에는 `checkpoint`(파일 이름)와 `weak_profile`(불리언)을 보낸다. 파일을 직접 고른 경우 `POST /api/settings/edge-sensitivity/file`에 .pt 바이트를 보내며, 파일 이름과 JSON 설정은 각각 X-File-Name과 X-Boundary-Plan 머리말에서 퍼센트 디코딩한다. 응답의 checkpoint_files에는 로컬에 등록한 가중치도 포함된다. 파일 내용의 SHA-256이 분석 캐시 키에 포함된다. 민감도 40은 파일의 threshold, starting_threshold, 0.65 순서로 기준 문턱을 정한다.
+`ds_checkpoint`는 실행 파일 옆 `cu-ds-model/checkpoints`의 전체 GrainBoundaryDS 또는 ConvNeXt-T U-Net 가중치를 읽는다. `checkpoint_files`는 실행 시 발견한 이름 목록이다. CASE별 선택은 `checkpoints`와 `weak_profiles`에서 확인한다. 설정 요청에는 `checkpoint`(파일 이름)와 `weak_profile`(불리언)을 보낸다. 파일을 직접 고른 경우 `POST /api/settings/edge-sensitivity/file`에 .pt 바이트를 보내며, 파일 이름과 JSON 설정은 각각 X-File-Name과 X-Boundary-Plan 머리말에서 퍼센트 디코딩한다. 응답의 checkpoint_files에는 로컬에 등록한 가중치도 포함된다. 파일 내용의 SHA-256이 분석 캐시 키에 포함된다. 민감도 40은 파일의 threshold, starting_threshold, 0.65 순서로 기준 문턱을 정한다.
 세 방법은 로컬 Python 환경에서 대비 보정 영상의 경계 점수를 구하고, ROI 안에서 문턱을 넘거나 같은 화소를 가는 선으로 만들어 Watershed에 전달한다. 경계 점수는 영상을 90°씩 4번 돌린 것과 좌우로 뒤집은 것을 합친 8가지 입력의 평균이다. ROI 점수의 95번째 백분위수를 P95라 할 때 문턱에 min(1, max(0.2, 0.8 × P95) / 0.65)를 곱한다. 점수가 약한 영상에서만 문턱이 내려간다.
+`r3_ds_pair`는 R3 DS 전체 개발셋 가중치 또는 여기에서 이어 학습한 회사 DS 후보를 사용한다. 기본 대비 보정과 영역 쌍 병합 문턱 0.4를 고정하고, 병합기의 결정립 번호 지도를 측정 단계에 직접 전달한다.
+
+`GET /api/learning/checkpoints`는 학습에 선택할 수 있는 파일 키를 `{"files":[...]}`로 반환한다. `POST /api/learning/start` 요청의 JSON 헤더에 `"model":"ds-unet"`과 `"checkpoint":"r3-ds384.pt"`처럼 파일 키를 보낸다. 학습 상태와 완료 결과는 `GET /api/learning/status`에서 얻는다. 회사 전이학습의 완료 결과에는 시작 가중치 SHA-256, 검증에서 고른 epoch, 학습 전후 개수·중앙 ECD 오차와 결정립 F1이 포함된다. 최종 평가 Die는 배포 CMD의 `compare` 명령에서 별도로 채점한다.
 민감도 0, 40, 100의 점수 문턱은 미학습 모델에서 각각 1, 0.5, 0이고, 합성 데이터 학습 모델에서는 1, 0.65, 0이다. 중간 값은 구간마다 선형 보간한다.
 `default`는 초기 민감도이고 `cases`에는 분석 대상이 있는 CASE의 현재 값이 들어간다(예: `{"case1":75,"case2":40}`).
 분석 중인 결과 응답은 `ready: false`와 제목·진행 수를 준다. 분석이 끝나면 아래 결과를 함께 준다.

@@ -550,6 +550,8 @@ fn compute_keys(
         }
         if let Some(cutoff) = s.edge_method.ds_threshold(s.edge_sensitivity) {
             f.f64(cutoff).child(&full_fp);
+        } else if s.edge_method == crate::EdgeMethod::R3DsPair {
+            f.str("r3_ds_pair_0.4").child(&full_fp);
         }
     }
     let k4 = f.finish();
@@ -642,11 +644,56 @@ pub fn analyze(
     cache: &mut StageCache,
     opts: &mut RunOptions<'_>,
 ) -> Result<ImageAnalysis, PipelineError> {
-    analyze_inner(input, cache, opts, None, None)
+    analyze_inner(input, cache, opts, Detector::Builtin)
 }
 
 /// The model receives the contrast image, full ROI and score cutoff, and returns one mask byte per pixel.
 pub type DsDetector = dyn Fn(crate::EdgeMethod, &Gray8, &Mask, f64) -> Result<Vec<u8>, String> + Send + Sync;
+
+/// Receives the original field, its S3 contrast image, and the full ROI in identical coordinates.
+pub type PairSegmenter = dyn Fn(&Gray8, &Gray8, &Mask) -> Result<Vec<u32>, String> + Send + Sync;
+
+#[derive(Clone, Copy)]
+enum Detector<'a> {
+    Builtin,
+    Mask(&'a Mask),
+    Ds(&'a DsDetector),
+    Pair(&'a PairSegmenter),
+}
+
+pub fn analyze_with_pair_segmenter(
+    input: &AnalysisInput<'_>,
+    cache: &mut StageCache,
+    opts: &mut RunOptions<'_>,
+    segmenter: &PairSegmenter,
+) -> Result<ImageAnalysis, PipelineError> {
+    analyze_inner(input, cache, opts, Detector::Pair(segmenter))
+}
+
+fn pair_labels(ids: Vec<u32>, roi: &Mask) -> Result<(Labels, u32), PipelineError> {
+    let labels = Labels::from_vec(roi.w, roi.h, ids)
+        .map_err(|_| PipelineError::DsInference("R3 영역 지도의 크기가 ROI와 다릅니다.".into()))?;
+    let mut max_id = 0;
+    let mut area = 0usize;
+    for (&id, &inside) in labels.data.iter().zip(&roi.data) {
+        if (id != 0) != (inside != 0) {
+            return Err(PipelineError::DsInference("R3 영역 지도가 ROI와 일치하지 않습니다.".into()));
+        }
+        max_id = max_id.max(id);
+        area += usize::from(inside != 0);
+    }
+    if max_id == 0 || max_id as usize > area {
+        return Err(PipelineError::DsInference("R3 영역 번호가 ROI 화소 수 범위를 벗어났습니다.".into()));
+    }
+    // Merged basins can leave gaps. Count distinct IDs while retaining the
+    // worker's exact labels for the cache, measurements and training exports.
+    let mut seen = vec![false; max_id as usize];
+    for &id in &labels.data {
+        if id > 0 { seen[(id - 1) as usize] = true; }
+    }
+    let count = seen.into_iter().filter(|&used| used).count() as u32;
+    Ok((labels, count))
+}
 
 pub fn analyze_with_ds_detector(
     input: &AnalysisInput<'_>,
@@ -654,7 +701,7 @@ pub fn analyze_with_ds_detector(
     opts: &mut RunOptions<'_>,
     detector: &DsDetector,
 ) -> Result<ImageAnalysis, PipelineError> {
-    analyze_inner(input, cache, opts, None, Some(detector))
+    analyze_inner(input, cache, opts, Detector::Ds(detector))
 }
 
 /// Run the same watershed and measurements using a full-resolution detector mask.
@@ -665,23 +712,26 @@ pub fn analyze_with_edge_mask(
     cache: &mut StageCache,
     opts: &mut RunOptions<'_>,
 ) -> Result<ImageAnalysis, PipelineError> {
-    analyze_inner(input, cache, opts, Some(edge_mask), None)
+    analyze_inner(input, cache, opts, Detector::Mask(edge_mask))
 }
 
 fn analyze_inner(
     input: &AnalysisInput<'_>,
     cache: &mut StageCache,
     opts: &mut RunOptions<'_>,
-    edge_mask: Option<&Mask>,
-    ds_detector: Option<&DsDetector>,
+    detector: Detector<'_>,
 ) -> Result<ImageAnalysis, PipelineError> {
     // ---- 검사(무거운 계산 전에 모두) ----
     let settings = input.settings;
     settings.validate()?;
+    let pair = settings.edge_method == crate::EdgeMethod::R3DsPair;
+    if pair != matches!(detector, Detector::Pair(_)) {
+        return Err(PipelineError::DsInference("R3 분석에는 영역 분할 모델이 필요합니다.".into()));
+    }
     let image = input.image;
     check_image(image)?;
     let (w, h) = (image.w, image.h);
-    if let Some(mask) = edge_mask {
+    if let Detector::Mask(mask) = detector {
         if !image.same_size(mask) {
             return Err(PipelineError::SizeMismatch {
                 what: "external edge mask",
@@ -756,7 +806,7 @@ fn analyze_inner(
             unit,
             faint_noise,
         },
-        edge_mask,
+        match detector { Detector::Mask(mask) => Some(mask), _ => None },
     );
     let [k1, k2, k3, k4, k5, k6] = &keys.k;
 
@@ -764,7 +814,8 @@ fn analyze_inner(
     let hit = |slot: Option<&String>, key: &String| slot.is_some_and(|k| k == key);
     let need6 = !hit(cache.measured.as_ref().map(|(k, _)| k), k6);
     let need5 = !hit(cache.segmented.as_ref().map(|(k, _)| k), k5);
-    let need4 = need5 && (cache.capture_previews || !hit(cache.edges.as_ref().map(|(k, _)| k), k4));
+    // A cached edge preview cannot reconstruct the pair segmenter's region identities.
+    let need4 = need5 && (pair || cache.capture_previews || !hit(cache.edges.as_ref().map(|(k, _)| k), k4));
     let need3 = need4 && !hit(cache.contrast.as_ref().map(|(k, _)| k), k3);
     let have2 = hit(cache.denoised.as_ref().map(|(k, _)| k), k2);
     // S2 결과는 S3(대비 보정)과 S5(영역 나누기의 밝기 영상)가 쓴다.
@@ -879,6 +930,7 @@ fn analyze_inner(
 
     // ---- S4 ----
     let mut edges_local: Option<Mask> = None;
+    let mut pair_regions = None;
     let mut previews = None;
     if need4 {
         rep.check_cancel()?;
@@ -895,9 +947,17 @@ fn analyze_inner(
                 }
             }
         };
-        let out = match (edge_mask, ds_detector, settings.edge_method.ds_threshold(settings.edge_sensitivity)) {
-            (Some(mask), _, _) => mask.clone(),
-            (None, Some(detect), Some(cutoff)) => {
+        let out = match (detector, settings.edge_method.ds_threshold(settings.edge_sensitivity)) {
+            (Detector::Mask(mask), _) => mask.clone(),
+            (Detector::Pair(segment), _) => {
+                let roi = &input.regions.full;
+                let ids = segment(image, src, roi).map_err(PipelineError::DsInference)?;
+                let regions = pair_labels(ids, roi)?;
+                let edges = boundary_mask(&regions.0, false)?;
+                pair_regions = Some(regions);
+                edges
+            }
+            (Detector::Ds(detect), Some(cutoff)) => {
                 let bytes = detect(settings.edge_method, src, &input.regions.full, cutoff)
                     .map_err(PipelineError::DsInference)?;
                 if bytes.iter().any(|&v| v > 1) {
@@ -908,7 +968,8 @@ fn analyze_inner(
             }
             _ => settings.edge_method.detect(src, thresholds.0, thresholds.1, settings.canny_l2)?,
         };
-        if cache.capture_previews {
+        // The native process viewer requires the watershed seeds and basins.
+        if cache.capture_previews && !pair {
             previews = Some(ProcessPreviews::capture(src, &out));
         }
         bump(&mut cache.runs, Stage::Edges);
@@ -952,32 +1013,36 @@ fn analyze_inner(
         // 분석 영역 전체를 이온 영상만으로 한 번 나눈다. 접합 쌍이어도 접합선은 씨앗·번호·합치기에 쓰지 않는다
         // (Kumar 2026 §2.3: grain은 이온 영상에서, 접합선은 측정에만). 접합선은 S6에서 위·아래 자르기와
         // BIF·GPD에만 쓴다. 그래서 접합선만 옮기면 grain 지도는 그대로다.
-        let seg = segment_grains_with_piece_recovery(
-            intensity,
-            edges,
-            &input.regions.full,
-            &seg_params,
-            settings.restore_enclosed_pieces,
-            previews.as_mut().map(|view| view as &mut dyn BasinObserver),
-        )?;
-        let bmask = boundary_mask(&seg.labels, false)?;
+        let native_boundary;
+        let (region_labels, n_regions, stats, bmask) = if pair {
+            let (labels, count) = pair_regions.ok_or(PipelineError::CacheCorrupt { stage: "R3 영역 나누기" })?;
+            (labels, count, SegmentStats::default(), edges)
+        } else {
+            let seg = segment_grains_with_piece_recovery(
+                intensity, edges, &input.regions.full, &seg_params, settings.restore_enclosed_pieces,
+                previews.as_mut().map(|view| view as &mut dyn BasinObserver),
+            )?;
+            native_boundary = boundary_mask(&seg.labels, false)?;
+            (seg.labels, seg.n_regions, seg.stats, &native_boundary)
+        };
         let corrupt = PipelineError::CacheCorrupt {
             stage: "영역 나누기",
         };
         let cached = SegCached {
             previews,
-            labels: RleImage::from_labels(&seg.labels).ok_or(corrupt.clone())?,
-            boundaries: RleImage::from_mask(&bmask).ok_or(corrupt)?,
-            n_regions: seg.n_regions,
-            stats: seg.stats,
-            edge_diag: edge_diagnostics(
-                edges,
-                &input.regions.full,
-                &bmask,
-                Some((&seg.labels, intensity, MIX_STD_DN * unit)),
-            )?,
+            labels: RleImage::from_labels(&region_labels).ok_or(corrupt.clone())?,
+            boundaries: RleImage::from_mask(bmask).ok_or(corrupt)?,
+            n_regions,
+            stats,
+            // The worker returns regions only. Comparing their derived outlines with
+            // themselves would falsely report perfect independent edge support.
+            edge_diag: if pair {
+                EdgeDiagnostics::default()
+            } else {
+                edge_diagnostics(edges, &input.regions.full, bmask, Some((&region_labels, intensity, MIX_STD_DN * unit)))?
+            },
         };
-        labels = seg.labels;
+        labels = region_labels;
         bump(&mut cache.runs, Stage::Segment);
         cache.segmented = Some((k5.clone(), cached));
         rep.report(Stage::Segment, k5, StageStatus::Computed, t.elapsed());

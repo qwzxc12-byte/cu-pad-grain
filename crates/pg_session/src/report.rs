@@ -538,7 +538,10 @@ pub(crate) fn report_input(s: &Session, max_side: usize, tz: Option<i32>) -> Ses
         .map(|c| {
             let settings = s.settings(c);
             let profile = s.contrast_profile(c);
-            let label = if profile != crate::ContrastProfile::Standard {
+            let pair = settings.edge_method == pg_pipeline::EdgeMethod::R3DsPair;
+            let label = if pair {
+                format!("{} · {}", settings.edge_method.label(), crate::ContrastProfile::Standard.label())
+            } else if profile != crate::ContrastProfile::Standard {
                 format!("{} · {} 민감도 {}", profile.label(), settings.edge_method.label(), settings.edge_sensitivity)
             } else if settings.edge_method == pg_pipeline::EdgeMethod::Canny
                 && settings.edge_sensitivity == pg_pipeline::Settings::default().edge_sensitivity {
@@ -550,7 +553,7 @@ pub(crate) fn report_input(s: &Session, max_side: usize, tz: Option<i32>) -> Ses
             if let Some(model) = s.checkpoints.get(&c) {
                 label.push_str(&format!(" · {} (SHA-256 {})", model.name, model.sha256));
             }
-            if s.weak_profile.contains(&c) { label.push_str(" · 약경계 실험 설정"); }
+            if !pair && s.weak_profile.contains(&c) { label.push_str(" · 약경계 실험 설정"); }
             Obj::new()
                 .put("case", c.id())
                 .put("settings", settings.to_json())

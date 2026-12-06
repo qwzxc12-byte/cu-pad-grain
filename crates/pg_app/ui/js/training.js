@@ -8,7 +8,7 @@ const api = createApi({token:readToken()});
 const el = id => document.getElementById(id);
 const splitNames = {train:"훈련", tune:"검증", test:"최종 평가"};
 const otherSplit = {train:"tune", tune:"train"};
-const panelNames = {truth:"검증 라벨(정답)", "canny-40":"현재 방식 · Canny 40", before:"학습 전 DS U-Net"};
+const panelNames = {truth:"검증 라벨", "canny-40":"Canny 40", before:"학습 전 모델"};
 const samples = new Map();
 const openers = [el("open-train"), el("open-tune"), el("pick-free")];
 let practice = null;
@@ -21,6 +21,41 @@ let shownResult = "";
 let images = [];
 let timer;
 let pollController;
+let loadedCatalog = false;
+
+function modelRequest(id) {
+    const value = el(id).value;
+    return value.startsWith("checkpoint:") ? {model:"ds-unet", checkpoint:value.slice(11)} : {model:value};
+}
+
+async function refreshCheckpoints() {
+    try {
+        const {files} = await api.get("/api/learning/checkpoints");
+        for (const id of ["w-model", "architecture"]) {
+            const select = el(id);
+            const previous = select.value;
+            const recommended = files.includes("r3-ds384.pt") ? "checkpoint:r3-ds384.pt" : previous;
+            const options = [...select.options].filter(option => !option.value.startsWith("checkpoint:"));
+            for (const key of files) {
+                const name = key === "r3-ds384.pt" ? "R3 DS 384 · 배포 기준" :
+                    key === "r3-convnext384.pt" ? "R3 ConvNeXt 384 · 비교용" : key.replace(/^local\/[a-f0-9]{64}--/, "내 모델 · ");
+                options.push(new Option(name, "checkpoint:"+key));
+            }
+            if (previous.startsWith("checkpoint:") && !files.includes(previous.slice(11))) {
+                const missing = new Option("선택한 가중치를 찾을 수 없습니다", previous);
+                missing.disabled = true;
+                options.push(missing);
+            }
+            select.replaceChildren(...options);
+            select.value = loadedCatalog || select.dataset.chosen ? previous : recommended;
+        }
+        loadedCatalog = true;
+        el("checkpoint-status").textContent = files.includes("r3-ds384.pt") ? "" : "R3 가중치는 배포 ZIP의 cu-ds-model 폴더에서 읽습니다.";
+    } catch (error) {
+        el("checkpoint-status").textContent = "가중치 목록을 읽지 못했습니다. "+errorText(error);
+    }
+    render();
+}
 
 const listOf = split => [...samples.values()].filter(sample => sample.split === split);
 const diesOf = list => new Set(list.map(sample => sample.die));
@@ -182,7 +217,8 @@ function progressOf(log) {
 function renderJob() {
     const running = job.state === "running";
     const log = job.log || "";
-    el("start").disabled = submitting || running || !ready() || job.state === "connecting" || !el("w-epochs").validity.valid;
+    el("w-model").disabled = submitting || running;
+    el("start").disabled = submitting || running || !ready() || job.state === "connecting" || !el("w-epochs").validity.valid || el("w-model").selectedOptions[0]?.disabled;
     el("start").textContent = running ? "학습 진행 중…" : "GPU 학습 시작";
     el("start-why").textContent = job.state === "connecting" ? (job.error || "서버에 연결하는 중입니다.")
         : !ready() && !running ? "위의 빠진 항목을 채우면 시작할 수 있습니다."
@@ -209,13 +245,12 @@ function renderJob() {
 
 const score = value => value === null || value === undefined ? "—" : value.toFixed(3);
 
-function verdictText(trained, canny) {
-    if (trained === null || trained === undefined || canny === null || canny === undefined) return "검증 라벨에 비교할 경계가 없어 점수를 계산하지 못했습니다.";
-    const gain = trained - canny;
-    const numbers = "경계 F1 "+canny.toFixed(3)+" → "+trained.toFixed(3)+" ("+(gain >= 0 ? "+" : "")+gain.toFixed(3)+")";
-    if (gain >= 0.02) return "학습 후 모델이 현재 방식보다 경계를 더 잘 찾았습니다. "+numbers;
-    if (gain <= -0.02) return "현재 방식이 더 좋았습니다. "+numbers+". 훈련 데이터를 늘리거나 라벨을 다시 확인하세요.";
-    return "현재 방식과 비슷합니다. "+numbers+". 훈련 데이터를 늘려 다시 비교해 보세요.";
+function verdictText(trained, baseline) {
+    if (![trained.count_error, trained.size_error, trained.instance_f1_50, baseline.count_error,
+        baseline.size_error, baseline.instance_f1_50].every(Number.isFinite)) return "검증 결과에서 계산 가능한 지표를 확인하세요.";
+    const changes = [["개수 오차", baseline.count_error - trained.count_error], ["중앙 직경 오차", baseline.size_error - trained.size_error],
+        ["결정립 F1", trained.instance_f1_50 - baseline.instance_f1_50]];
+    return "검증 결과 · "+changes.map(([label, delta]) => label+" "+(delta > 0 ? "개선" : delta < 0 ? "악화" : "동일")).join(", ")+".";
 }
 
 function renderResult() {
@@ -240,15 +275,20 @@ function renderResult() {
         return;
     }
     const {canny, before, trained} = validation.methods;
-    const rows = [["현재 방식 · Canny 40", canny, ""], ["학습 전 DS U-Net · 임계값 0.65", before, ""],
-        ["학습 후 "+result.architecture+" · 임계값 "+validation.threshold.toFixed(2), trained, "is-trained"]].filter(row => row[1]);
+    const cutoff = value => Number.isFinite(value) ? " · 임계값 "+value.toFixed(2) : "";
+    const percent = value => Number.isFinite(value) ? (100*value).toFixed(1)+"%" : "—";
+    const startName = result.checkpoint || result.architecture;
+    const rows = [["Canny 40", canny, ""], ["학습 전 "+startName+cutoff(validation.before_threshold), before, ""],
+        ["학습 후 "+result.architecture+cutoff(validation.threshold), trained, "is-trained"]].filter(row => row[1]);
     el("result-rows").replaceChildren(...rows.map(([name, m, cls]) => h("tr", {class:cls}, h("th", {scope:"row", text:name}),
-        ...[m.final_f1, m.final_recall, m.final_precision, m.final_weak_recall].map(v => h("td", {text:score(v)})))));
-    el("verdict").textContent = verdictText(trained.final_f1, canny.final_f1);
-    el("result-note").textContent = "검증 샘플 "+validation.count+"개(Die "+validation.dies+"개)에서 계산했습니다. "
+        ...[percent(m.count_error), percent(m.size_error), score(m.instance_f1_50), score(m.final_f1), score(m.final_weak_recall)].map(text => h("td", {text})))));
+    el("verdict").textContent = (result.best_epoch ? "저장한 가중치 · 검증 최적 "+result.best_epoch+" epoch. " : "")
+        + verdictText(trained, before || canny);
+    el("result-note").textContent = "S5 분할로 검증 샘플 "+validation.count+"개(Die "+validation.dies+"개)를 채점했습니다. "
         + "학습 후 모델의 임계값을 이 검증 데이터로 골랐기 때문에 학습 후 점수는 실제보다 조금 높게 나올 수 있습니다."
         + (validation.dies < 2 ? " 검증 Die가 1개뿐이라 점수가 크게 흔들릴 수 있습니다." : "")
-        + " 회사 적용 여부는 학습·검증에 쓰지 않은 Die로 따로 확인하세요.";
+        + " 회사 적용 여부는 최종 평가 Die에서 배포 폴더의 R3-회사학습.md에 따라 점검하세요."
+        + (result.starting_checkpoint_sha256 ? " 시작 가중치 SHA-256 "+result.starting_checkpoint_sha256 : "");
     const panels = validation.overlay || [];
     el("figure-captions").style.gridTemplateColumns = "repeat("+Math.max(1,panels.length)+",1fr)";
     el("figure-captions").replaceChildren(...panels.map(name => h("span", {text:panelNames[name] ?? "학습 후 모델"})));
@@ -314,7 +354,7 @@ function updateAdvancedForm() {
     el("zip-fields").hidden = source !== "zip";
     el("manifest-fields").hidden = source !== "manifest";
     el("example-note").hidden = source !== "example";
-    el("start-advanced").disabled = busy || !filled || job.state === "connecting" || !el("epochs").validity.valid;
+    el("start-advanced").disabled = busy || !filled || job.state === "connecting" || !el("epochs").validity.valid || el("architecture").selectedOptions[0]?.disabled;
 }
 
 async function refreshImages() {
@@ -361,7 +401,7 @@ el("existing-files").addEventListener("change", async () => {
 el("w-epochs").addEventListener("input", render);
 el("start").addEventListener("click", () => {
     if (el("start").disabled) return;
-    startTraining({source:"zip", epochs:Number(el("w-epochs").value), model:el("w-model").value},
+    startTraining({source:"zip", epochs:Number(el("w-epochs").value), ...modelRequest("w-model")},
         [...listOf("train"), ...listOf("tune")].map(sample => sample.file), el("error"));
 });
 el("training-form").addEventListener("input", updateAdvancedForm);
@@ -369,7 +409,7 @@ el("training-form").addEventListener("submit", event => {
     event.preventDefault();
     if (el("start-advanced").disabled) return;
     const source = el("source").value;
-    const header = {source, epochs:Number(el("epochs").value), model:el("architecture").value};
+    const header = {source, epochs:Number(el("epochs").value), ...modelRequest("architecture")};
     if (source === "manifest") header.path = el("dataset").value.trim().replace(/^"(.*)"$/, "$1");
     startTraining(header, source === "zip" ? [...el("zips").files] : [], el("advanced-error"));
 });
@@ -399,9 +439,12 @@ el("edit").addEventListener("click", () => {
     if (im) openGrainEditor(api, im, collectSample);
 });
 window.addEventListener("focus", refreshImages);
+for (const id of ["w-model", "architecture"]) el(id).addEventListener("change", () => { el(id).dataset.chosen = "1"; render(); });
+window.addEventListener("focus", refreshCheckpoints);
 window.addEventListener("pagehide", () => { clearTimeout(timer); pollController?.abort(); });
 window.addEventListener("pageshow", event => { if (event.persisted) refresh(); });
 refreshImages();
+refreshCheckpoints();
 render();
 refresh();
 

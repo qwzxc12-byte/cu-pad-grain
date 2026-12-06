@@ -14,7 +14,8 @@ from statistics import mean, variance
 
 import numpy as np
 from PIL import Image
-from scipy import ndimage, stats
+from scipy import ndimage, sparse, stats
+from scipy.sparse.csgraph import maximum_bipartite_matching
 from skimage.morphology import skeletonize
 
 
@@ -30,6 +31,27 @@ WEAK_IMAGE_FACTOR = 0.8
 WEAK_IMAGE_FLOOR = 0.2
 CALIBRATED_CUTOFF = 0.65
 EXISTING_FORMAT = "astra-reviewed-centerline-patches/v1"
+COMPANY_SELECTION = (
+    "tune/runner-default-S5, equal die weight: minimize (count_error + size_error) / 2 "
+    "(complete measurements first), then maximize instance_f1_50, then final_f1; "
+    "earliest tied epoch, nearest starting threshold then lower cutoff within each epoch"
+)
+
+
+def selection_metrics(summary):
+    keys = ("count_error", "size_error", "instance_f1_50", "final_f1")
+    metrics = {key: summary.get(key) for key in keys}
+    complete = summary["complete_size_count"] == summary["images"]
+    metrics["mean_count_size_error"] = ((metrics["count_error"] + metrics["size_error"]) / 2
+                                        if complete else None)
+    return metrics
+
+
+def selection_rank(metrics):
+    error = metrics["mean_count_size_error"]
+    def higher(key):
+        return metrics[key] if metrics[key] is not None else -1.
+    return (-error if error is not None else -np.inf, higher("instance_f1_50"), higher("final_f1"))
 
 
 def json_read(path):
@@ -169,20 +191,48 @@ def distances(mask):
     return ndimage.distance_transform_edt(~mask)
 
 
-def boundary_metrics(pred, target, valid, weak, large, target_dist):
-    pred &= valid
+def boundary_prf(pred, target, target_dist):
     near = distances(pred) <= TOLERANCE
     pred_count = int(pred.sum())
     target_count = int(target.sum())
     precision = float((pred & (target_dist <= TOLERANCE)).sum() / pred_count) if pred_count else float(not target_count)
     recall = float((near & target).sum() / target_count) if target_count else float(not pred_count)
-    return {
+    return near, {
         "precision": precision,
         "recall": recall,
         "f1": 2 * precision * recall / (precision + recall) if precision + recall else 0.0,
-        "weak_recall": float((near & weak).sum() / weak.sum()) if weak.any() else None,
-        "false_in_large_px": int((pred & large & (target_dist > TOLERANCE)).sum()),
     }
+
+
+def boundary_metrics(pred, target, valid, weak, large, target_dist):
+    pred = pred & valid
+    near, metrics = boundary_prf(pred, target, target_dist)
+    metrics["weak_recall"] = float((near & weak).sum() / weak.sum()) if weak.any() else None
+    metrics["false_in_large_px"] = int((pred & large & (target_dist > TOLERANCE)).sum())
+    return metrics
+
+
+def instance_metrics(pred, truth, valid):
+    """Compare positive grain IDs on the same reviewed pixels; zero predictions count as missing area."""
+    if not valid.any():
+        return dict(count_error=None, size_error=None, instance_f1_50=None)
+    # Compress IDs before counting overlaps, so memory does not grow with max ID or the product of counts.
+    tids, ti, ta = np.unique(truth[valid], return_inverse=True, return_counts=True)
+    pids, pi, pa = np.unique(pred[valid], return_inverse=True, return_counts=True)
+    truth_areas, pred_areas = ta[tids != 0], pa[pids != 0]
+    ntruth, npred = len(truth_areas), len(pred_areas)
+    pairs, intersection = np.unique(ti.astype(np.int64) * len(pids) + pi, return_counts=True)
+    t, p = np.divmod(pairs, len(pids))
+    union = ta[t] + pa[p] - intersection
+    eligible = (tids[t] != 0) & (pids[p] != 0) & (2 * intersection >= union)
+    graph = sparse.csr_matrix((np.ones(eligible.sum(), dtype=bool), (t[eligible], p[eligible])),
+                              shape=(len(tids), len(pids)))
+    matches = int(np.count_nonzero(maximum_bipartite_matching(graph, perm_type="column") >= 0))
+    # Both maps have the same pixel area, which cancels in the ratio of median ECDs.
+    size_error = (abs(float(np.median(np.sqrt(pred_areas)) / np.median(np.sqrt(truth_areas))) - 1)
+                  if ntruth and npred else None)
+    return dict(count_error=abs(npred - ntruth) / ntruth if ntruth else None, size_error=size_error,
+                instance_f1_50=2 * matches / (npred + ntruth) if ntruth + npred else None)
 
 
 def topology(pred, truth, valid):
@@ -272,6 +322,7 @@ def metrics_for(output, actual, reference, boundary_ref, coverage):
             ).items()})
         final = read_labels(output / "labels.u32", labels.shape)
         result["over_split"], result["merged"] = topology(final, labels, valid)
+        result.update(instance_metrics(final, labels, valid))
     return result
 
 
@@ -586,7 +637,7 @@ def finish(args, data_source, rows):
     print(args.run / "report.json", flush=True)
 
 
-def unpack_reviewed_zip(archive, destination):
+def unpack_reviewed_zip(archive, destination, *, include_test=True):
     """Read only the known sample files. Never use archive paths as filesystem destinations."""
     names = {"image.pgm", "roi.pgm", "labels.u32", "sample.json", "manifest-entry.json",
              "uncertain.pgm", "weak.pgm", "voids.pgm"}
@@ -627,14 +678,17 @@ def unpack_reviewed_zip(archive, destination):
                     limit = 64 * 1024
                 if member.file_size > limit or (manifest_data is not None and member.compress_type != zipfile.ZIP_STORED):
                     raise ValueError(f"학습 샘플의 {name} 형식 또는 크기를 확인하세요.")
-                with z.open(member) as src, (out / name).open("xb") as dst:
-                    shutil.copyfileobj(src, dst)
-            row = json_read(out / "manifest-entry.json")
-            meta = json_read(out / "sample.json")
+            row = json.loads(z.read(members["manifest-entry.json"]))
+            meta = json.loads(z.read(members["sample.json"]))
             if meta.get("reviewed") is not True or not row.get("original") or row["original"] != meta.get("original_sha256"):
                 raise ValueError("사람이 확정한 원본과 라벨이 필요합니다.")
             if index and (row != index[folder] or manifest_data["source"]!=meta["source"]):
                 raise ValueError("샘플의 출처 또는 분할이 데이터셋 목록과 다릅니다.")
+            # Training needs test identities for split checks but never opens its pixels or labels.
+            if include_test or row["split"] != "test":
+                for name, member in members.items():
+                    with z.open(member) as src, (out / name).open("xb") as dst:
+                        shutil.copyfileobj(src, dst)
             row["dir"] = out.name
             result.append((meta["source"],row))
     return result
@@ -698,29 +752,44 @@ def prepare_validation(args, rows):
     return prepared
 
 
-def validate_window(args, prepared, scorer, before_threshold, calibrated=False):
+def validate_window(args, prepared, scorer, before_threshold, calibrated=False, *, select_epoch=False):
     """Keep full-resolution predictions and ground truth for one validation image at a time."""
     print("검증 점수 계산 중", flush=True)
     canny, baseline = [], []
-    scores = {t: [] for t in VALIDATION_THRESHOLDS}
+    thresholds = sorted(set(VALIDATION_THRESHOLDS) | ({before_threshold} if before_threshold is not None else set()))
+    def token(t):
+        # Keep old panel names and preserve the exact value of a user checkpoint's additional cutoff.
+        return f"{t:.2f}" if t in VALIDATION_THRESHOLDS else str(t)
+    scores = {t: [] for t in thresholds}
     for row, work in prepared:
-        reference = reference_for(args.runner, row, work)
-        canny.append(evaluate(args.runner, row, work, "canny-40", "canny", 40, reference))
-        if before_threshold is not None:
-            baseline.append(evaluate(args.runner, row, work, "before", "mask", work / "before-input.pgm", reference))
         score = scorer(read_gray(work / "contrast.pgm"))
-        for t in VALIDATION_THRESHOLDS:
-            scores[t].append(nn_score(args, row, work, f"trained-{t:.2f}", t, score, reference, calibrated))
+        reference = reference_for(args.runner, row, work)
+        if calibrated and (reference[1] is None or not reference[1][1].any()):
+            raise ValueError("각 검증용(tune) 샘플에 유효한 Cu 영역과 grain 번호 지도가 필요합니다.")
+        if not select_epoch:
+            canny.append(evaluate(args.runner, row, work, "canny-40", "canny", 40, reference))
+            if before_threshold is not None:
+                baseline.append(evaluate(args.runner, row, work, "before", "mask", work / "before-input.pgm", reference))
+        for t in thresholds:
+            scores[t].append(nn_score(args, row, work, "trained-" + token(t), t, score, reference, calibrated))
         del score, reference
     by_threshold = {t: summarize(items) for t, items in scores.items()}
+    for t, items in scores.items():
+        by_threshold[t]["complete_size_count"] = sum(
+            r["metrics"].get("count_error") is not None and r["metrics"].get("size_error") is not None
+            for r in items)
     # Ties keep the threshold closest to the starting DS U-Net threshold (0.5 for a model trained from scratch).
     centre = before_threshold if before_threshold is not None else 0.5
     def rank(t):
+        if calibrated:
+            return (*selection_rank(selection_metrics(by_threshold[t])), -abs(t - centre))
         f1 = by_threshold[t].get("final_f1")
         return (f1 if f1 is not None else -1.0, -abs(t - centre))
-    selected = max(VALIDATION_THRESHOLDS, key=rank)
+    selected = max(thresholds, key=rank)
+    if select_epoch:
+        return selected, selection_metrics(by_threshold[selected])
     methods = {"canny": summarize(canny), "trained": by_threshold[selected]}
-    panels = ["truth", "canny-40", f"trained-{selected:.2f}"]
+    panels = ["truth", "canny-40", "trained-" + token(selected)]
     if before_threshold is not None:
         methods["before"] = summarize(baseline)
         panels.insert(2, "before")
@@ -729,7 +798,9 @@ def validate_window(args, prepared, scorer, before_threshold, calibrated=False):
     overlay(work, row, panels)
     shutil.copyfile(work / "overlay.png", args.run / "validation-overlay.png")
     return {"count": len(prepared), "dies": len({row["die"] for row, _ in prepared}), "threshold": selected,
-            "methods": methods, "thresholds": {f"{t:.2f}": by_threshold[t] for t in VALIDATION_THRESHOLDS},
+            "before_threshold": before_threshold, "methods": methods, "postprocessing": "runner-default-S5",
+            "selection_criterion": COMPANY_SELECTION if calibrated else "maximize tune final_f1",
+            "thresholds": {token(t): by_threshold[t] for t in thresholds},
             "overlay": panels, "overlay_sample": row["id"]}
 
 
@@ -746,17 +817,20 @@ def train_from_window(args):
         archives = ([Path(request["archive"])] if "archive" in request else
                     [args.run / f"input-{i}.zip" for i in range(request["zip_count"])])
         for i, archive in enumerate(archives):
-            for source, row in unpack_reviewed_zip(archive, args.run / f"sample-{i}"):
+            for source, row in unpack_reviewed_zip(archive, args.run / f"sample-{i}", include_test=False):
                 sources.add(source)
                 entries.append(row)
         if len(sources) != 1:
             raise ValueError("실측 자료와 합성 자료는 따로 학습하세요.")
-        source, rows = validate_manifest(args.dataset, {"source": sources.pop(), "samples": entries},
+        # ZIP directories were extracted under --run even if the request JSON lives elsewhere.
+        source, rows = validate_manifest(args.run / args.dataset.name, {"source": sources.pop(), "samples": entries},
                                          require_all_splits=False)
     training = [row for row in rows if row["split"] == "train"]
     validation = [row for row in rows if row["split"] == "tune"]
     if not training:
         raise ValueError("학습용(train)으로 저장한 샘플이 한 개 이상 필요합니다.")
+    if args.ds_checkpoint and not validation:
+        raise ValueError("선택한 체크포인트의 최적 epoch을 결정할 검증용(tune) 샘플이 필요합니다.")
     existing, existing_summary = (read_existing_patches(args.existing_dataset) if args.existing_dataset
                                   else (None, None))
     gpu = torch.cuda.get_device_name(0)
@@ -775,23 +849,34 @@ def train_from_window(args):
     if args.ds_checkpoint or (args.ds_base and args.ds_head):
         import sys
         sys.path.insert(0,str(Path(__file__).resolve().parent))
-        from grain_annotation import boundary_mask, starting_model, trained_model, train as train_ds
-        from grain_zpr19 import averaged_scores
+        from grain_annotation import boundary_mask, boundary_scores, starting_model, trained_model, train as train_ds
         if args.ds_checkpoint:
-            model, before = trained_model(args.ds_checkpoint, "cuda")
+            model, before = trained_model(args.ds_checkpoint, "cuda", fingerprint=True)
         else:
             model, before = starting_model(args.ds_base, args.ds_head)
+        identities = getattr(model, "development_identity_sha256", None) or {}
+        def identity_list(key, values):
+            return sorted(set(identities.get(key, ())) |
+                          {hashlib.sha256(str(v).encode("utf-8")).hexdigest() for v in values})
+        development = training + validation
+        model.development_identity_sha256 = {
+            "dies": identity_list("dies", (r["die"] for r in development)),
+            "originals": identity_list("originals", (r.get("original", r["die"]) for r in development)),
+        }
         for row, work in checks:
             roi = read_gray(row["path"] / "roi.pgm") != 0
             mask = boundary_mask(model, read_gray(work / "contrast.pgm"), roi, before)
             Image.fromarray(mask.astype(np.uint8) * 255).save(work / "before-input.pgm")
             del mask, roi
+        def select_epoch(net):
+            return validate_window(args, checks, lambda gray: boundary_scores(net, gray), before,
+                                   calibrated=True, select_epoch=True)
         model, loss = train_ds(args, prepared, args.ds_base, args.ds_head, starting=(model, before),
-                               existing=existing)
+                               existing=existing, validate_epoch=select_epoch if checks else None)
         # Validation scores the trained model exactly as the analyzer's DS U-Net edge step does.
-        scorer = lambda gray: averaged_scores(model, gray)
+        scorer = lambda gray: boundary_scores(model, gray)
         calibrated = True
-        architecture = "DS U-Net"
+        architecture = "ConvNeXt-T U-Net" if getattr(model, "encoder_name", None) == "convnext_tiny" else "DS U-Net"
     else:
         model, loss = train_unet(args, prepared, torch)
         scorer = lambda gray: probability(model, gray, torch)
@@ -799,11 +884,23 @@ def train_from_window(args):
         architecture = "U-Net"
     result = validate_window(args, checks, scorer, before, calibrated) if checks else None
     del scorer, model
+    checkpoint = torch.load(args.run / "unet.pt", weights_only=True, map_location="cpu")
     if result:
-        checkpoint = torch.load(args.run / "unet.pt", weights_only=True, map_location="cpu")
+        # Keep the before/after comparison with the portable weights even when the run folder is unavailable.
+        checkpoint["validation"] = {key: result[key] for key in
+                                    ("count", "dies", "before_threshold", "threshold", "postprocessing",
+                                     "selection_criterion", "methods")}
         checkpoint["threshold"] = result["threshold"]
+        with args.runner.open("rb") as runner_file:
+            checkpoint["preprocessing_runner_sha256"] = hashlib.file_digest(runner_file, "sha256").hexdigest()
         save_checkpoint(torch, checkpoint, args.run / "unet.pt")
     json_write(args.run / "training-result.json", {"model": "unet.pt", "architecture":architecture, "source": source, "gpu": gpu,
+               "best_epoch": checkpoint.get("best_epoch"), "validation_history": checkpoint.get("validation_history", []),
+               "selection_criterion": checkpoint.get("selection_criterion"),
+               "starting_checkpoint_sha256": checkpoint.get("starting_checkpoint_sha256"),
+               "checkpoint_architecture": checkpoint.get("architecture"), "preprocessing": checkpoint.get("preprocessing"),
+               "preprocessing_runner_sha256": checkpoint.get("preprocessing_runner_sha256"),
+               "threshold_policy": checkpoint.get("threshold_policy"),
                "epochs": args.epochs, "seed": args.seed, "loss": loss, "train_count": len(training),
                "validation_count": len(validation), "existing_dataset": existing_summary, "validation": result,
                "sample_ids": [row["id"] for row in training]})
@@ -825,6 +922,8 @@ def main():
     parser.add_argument("--seed", type=int, default=20261201)
     parser.add_argument("--watch-parent", action="store_true")
     args = parser.parse_args()
+    if args.ds_checkpoint is not None and args.stage != "window":
+        parser.error("--ds-checkpoint requires the window transfer-training stage")
     if args.watch_parent:
         import threading
         def stop_on_parent_exit():

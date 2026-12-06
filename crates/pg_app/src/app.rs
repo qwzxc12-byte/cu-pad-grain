@@ -473,6 +473,8 @@ impl App {
         match req.path.as_str() {
             "/api/view" => Ok(ok_json(self.view())),
             "/api/learning/status" => self.training.status().map(ok_json),
+            "/api/learning/checkpoints" => Ok(ok_json(Obj::new()
+                .put("files", crate::gpu_training::checkpoint_files()).build())),
             "/api/learning/model" => Ok(Response::bytes("application/octet-stream",self.training.checkpoint(req.query_get("id"))?)
                 .with_header("Content-Disposition","attachment; filename=\"unet.pt\"")),
             "/api/learning/overlay" => Ok(Response::bytes("image/png",self.training.overlay(req.query_get("id"))?)),
@@ -555,14 +557,17 @@ impl App {
             Value::parse(&header_text(req, "X-Boundary-Plan")?)
                 .map_err(|_| bad("파일에 적용할 분석 설정을 확인하세요."))?
         } else { body_json(req)? };
-        let checkpoint = if importing {
-            if req_str(&v, "method")? != "ds_checkpoint" {
-                return Err(bad("가중치 파일에 맞는 DS U-Net 방법을 선택하세요."));
-            }
-            Some(self.training.import_checkpoint(&header_text(req, "X-File-Name")?, std::mem::take(&mut req.body))?)
-        } else if path == "/api/settings/edge-sensitivity"
-            && opt_str(&v, "method")?.as_deref() == Some("ds_checkpoint") {
-            opt_str(&v, "checkpoint")?.map(|name| self.training.prepare_checkpoint(&name)).transpose()?
+        let checkpoint = if importing || path == "/api/settings/edge-sensitivity" {
+            let method = opt_str(&v, "method")?;
+            let pair = method.as_deref() == Some("r3_ds_pair");
+            let uses_file = pair || method.as_deref() == Some("ds_checkpoint");
+            if importing {
+                if !uses_file { return Err(bad("가중치 파일을 사용하는 분석 방법을 선택하세요.")); }
+                Some(self.training.import_checkpoint(&header_text(req, "X-File-Name")?, std::mem::take(&mut req.body), pair)?)
+            } else if uses_file {
+                let key = opt_str(&v, "checkpoint")?;
+                key.map(|key| self.training.prepare_checkpoint(&key, pair)).transpose()?
+            } else { None }
         } else { None };
         let mut extra = Obj::new();
         {
@@ -586,7 +591,7 @@ impl App {
                     let weak = v.get("weak_profile").map(|v| v.as_bool()
                         .ok_or_else(|| bad("약경계 설정은 true 또는 false여야 합니다."))).transpose()?;
                     if importing { s.set_checkpoint_choices(crate::gpu_training::checkpoint_files()); }
-                    s.set_boundary_plan(case, req_num(&v, "value")?, method, contrast, checkpoint, weak)?;
+                    s.set_model_plan(case, req_num(&v, "value")?, method, contrast, checkpoint, weak)?;
                 }
                 "/api/image/remove" => s.remove_image(&req_str(&v, "ref")?)?,
                 "/api/setup" => {

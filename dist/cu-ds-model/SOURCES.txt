@@ -23,3 +23,15 @@ epoch chosen on the tune split. Probability threshold 0.65.
 Labels: LLM annotator, corrected by a second LLM reviewer. No expert or EBSD check.
 Held-out public test (7 papers, 25 tiles): paper-macro boundary F1 after watershed 0.722 (DS.pt + best-head.pt 0.651).
 Dataset and reports: release asset Cu-grain-label192-dataset.zip.
+
+Release 0.4.27 · Round 3, public Cu micrographs, 384 px.
+checkpoints/r3-ds384.pt · SHA-256 8fd592b7127aec6eb057455bf4aad46b26ccfa147d7171175f87704993e8db9f
+checkpoints/r3-convnext384.pt · SHA-256 f16ba0dfc78666edc1eb1365cbd7a304a84175b24329a7f1232e6363bd0b0864
+Both are final development-set fits (fold 0, seed 1), not individual cross-validation folds.
+The Phase 6 candidate combines DS probabilities with the learned region-pair classifier at 0.4.
+The pair coefficients are shipped in tools/r3_pair. Source estimator SHA-256:
+374421729794d36f720d700fec6eb592c3153413b582397d1596b3de98bfe765
+Held-out new public papers, paper-macro VI in bits (lower is better): 2.1135 candidate, 2.1772 better e29 baseline.
+Held-out older public papers: 1.6086 candidate, 1.5902 better e29 baseline.
+ConvNeXt-T U-Net is a separate comparison and transfer-learning initialization.
+Company images and weights trained from them are outside this distribution.

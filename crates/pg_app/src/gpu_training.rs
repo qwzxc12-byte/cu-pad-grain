@@ -9,6 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use pg_base::{Obj, Value};
 use pg_session::{EdgeMethod, SessionError, SessionResult};
+use pg_session::session::{BoundaryCheckpoint, CheckpointDetector};
 
 const WORKER: &str = include_str!("../../../tools/grain_nn.py");
 
@@ -127,7 +128,12 @@ pub fn remove_stale_scratch() {
     }
 }
 
-struct Job { child: Child, dir: PathBuf }
+struct Job {
+    child: Child,
+    dir: PathBuf,
+    checkpoint: Option<String>,
+    initial_model: Option<CheckpointCopy>,
+}
 
 fn weights(dir: &Path) -> SessionResult<(PathBuf,PathBuf)> {
     let mut folder = dir.join("cu-ds-model");
@@ -143,7 +149,12 @@ fn weights(dir: &Path) -> SessionResult<(PathBuf,PathBuf)> {
 }
 
 fn checkpoint_dir() -> SessionResult<PathBuf> {
-    Ok(app_dir()?.join("cu-ds-model").join("checkpoints"))
+    let dir = app_dir()?;
+    let packaged = dir.join("cu-ds-model/checkpoints");
+    if !packaged.is_dir() && let Some(root) = project(&dir) {
+        return Ok(root.join("dist/cu-ds-model/checkpoints"));
+    }
+    Ok(packaged)
 }
 
 fn checkpoint_catalog() -> std::collections::BTreeMap<String, PathBuf> {
@@ -164,6 +175,11 @@ fn checkpoint_catalog() -> std::collections::BTreeMap<String, PathBuf> {
 
 pub fn checkpoint_files() -> Vec<String> {
     checkpoint_catalog().into_keys().collect()
+}
+
+fn catalog_path(key: &str) -> SessionResult<PathBuf> {
+    checkpoint_catalog().remove(key)
+        .ok_or_else(|| SessionError::bad_request(format!("목록에서 가중치 {key}을(를) 찾을 수 없습니다.")))
 }
 
 struct DsRuntime {
@@ -190,13 +206,39 @@ pub fn check_edge_method(method: EdgeMethod) -> SessionResult<()> {
 }
 
 fn write_modules(dir: &Path) -> SessionResult<()> {
+    fs::create_dir_all(dir.join("label192")).map_err(io_error)?;
     for (name,source) in [
         ("grain_nn.py",WORKER),
+        ("label192/arch192.py",include_str!("../../../tools/label192/arch192.py")),
         ("grain_annotation.py",include_str!("../../../tools/grain_annotation.py")),
         ("grain_s4_candidates.py",include_str!("../../../tools/grain_s4_candidates.py")),
         ("grain_zpr19.py",include_str!("../../../tools/grain_zpr19.py")),
         ("grain_finetune_s4.py",include_str!("../../../tools/grain_finetune_s4.py")),
     ] { fs::write(dir.join(name),source).map_err(io_error)?; }
+    Ok(())
+}
+
+fn write_pair_modules(dir: &Path) -> SessionResult<PathBuf> {
+    let package = dir.join("r3_pair");
+    fs::create_dir_all(&package).map_err(io_error)?;
+    for (name, source) in [
+        ("__init__.py", include_str!("../../../tools/r3_pair/__init__.py")),
+        ("detect.py", include_str!("../../../tools/r3_pair/detect.py")),
+        ("model.py", include_str!("../../../tools/r3_pair/model.py")),
+        ("graph.py", include_str!("../../../tools/r3_pair/graph.py")),
+        ("regions.py", include_str!("../../../tools/r3_pair/regions.py")),
+        ("pair-lr-ds-fold0.json", include_str!("../../../tools/r3_pair/pair-lr-ds-fold0.json")),
+    ] {
+        fs::write(package.join(name), source).map_err(io_error)?;
+    }
+    Ok(package.join("detect.py"))
+}
+
+fn verify_pair_checkpoint(dir: &Path) -> SessionResult<()> {
+    let flag = fs::read(dir.join("pair_compatible.txt")).map_err(io_error)?;
+    if flag != b"1" {
+        return Err(SessionError::bad_request("R3 DS 배포 가중치 또는 해당 모델에서 이어 학습한 DS 후보를 선택하세요."));
+    }
     Ok(())
 }
 
@@ -219,10 +261,25 @@ fn training_command(
 
 /// Foreground entry point used by the portable Windows launcher.
 pub fn training_cli(args: &[OsString]) -> SessionResult<()> {
-    const USAGE: &str = "check  · Python, GPU, 전처리 실행 파일과 가중치 점검\nrun \"데이터셋.zip 또는 manifest.json\" [--epochs 12] [--batch 4] [--checkpoint MODEL.pt] [--existing-dataset 기존학습.zip]  · DS U-Net 재학습";
+    const USAGE: &str = "check  · Python, GPU, 전처리 실행 파일과 가중치 점검\nrun \"데이터셋.zip 또는 manifest.json\" [--epochs 12] [--batch 4] [--checkpoint MODEL.pt] [--existing-dataset 기존학습.zip]  · DS / ConvNeXt 재학습\ncompare --dataset DATASET --before BASE.pt --after MODEL.pt --mode pair|s5 --output DIR  · 회사 검증 데이터에서 비교";
     let bad = || SessionError::bad_request(USAGE);
     match args.first().and_then(|s| s.to_str()) {
         None | Some("help" | "--help" | "-h") => { println!("{USAGE}"); Ok(()) }
+        Some("compare") => {
+            let dir = app_dir()?;
+            let (python, runner) = runtime(&dir)?;
+            let script = dir.join("tools/company_compare.py");
+            let script = if script.is_file() { script } else {
+                project(&dir).map(|root| root.join("tools/company_compare.py")).filter(|path| path.is_file())
+                    .ok_or_else(|| SessionError::not_ready("실행 파일 옆 tools/company_compare.py를 찾을 수 없습니다."))?
+            };
+            let status = Command::new(python).args(["-E", "-X", "utf8", "-u"]).arg(script)
+                .args(&args[1..]).arg("--runner").arg(runner).status().map_err(io_error)?;
+            if !status.success() {
+                return Err(SessionError::bad_request(format!("회사 데이터 비교가 실패했습니다 ({status}).")));
+            }
+            Ok(())
+        }
         Some("check") if args.len() == 1 => {
             let dir = app_dir()?;
             let (python, runner) = runtime(&dir)?;
@@ -243,7 +300,7 @@ pub fn training_cli(args: &[OsString]) -> SessionResult<()> {
             let ext = input.extension().and_then(|s| s.to_str()).unwrap_or("");
             if !input.is_file() { return Err(bad()); }
             let path = input.to_str().ok_or_else(bad)?;
-            let request = if ext.eq_ignore_ascii_case("json") {
+            let mut request = if ext.eq_ignore_ascii_case("json") {
                 Obj::new().put("manifest", path)
             } else if ext.eq_ignore_ascii_case("zip") {
                 Obj::new().put("archive", path)
@@ -253,14 +310,25 @@ pub fn training_cli(args: &[OsString]) -> SessionResult<()> {
             let mut checkpoint = None;
             let mut existing = None;
             for pair in args[2..].chunks(2) {
-                let file_slot = match pair[0].to_str() {
-                    Some("--checkpoint") => Some(&mut checkpoint),
-                    Some("--existing-dataset") => Some(&mut existing),
-                    _ => None,
-                };
-                if let Some(slot) = file_slot {
+                if pair[0] == "--checkpoint" {
+                    let arg = pair.get(1).ok_or_else(bad)?;
+                    let path = Path::new(arg);
+                    let (key, path) = if path.is_file() {
+                        let path = path.canonicalize().map_err(io_error)?;
+                        let key = checkpoint_catalog().into_iter().find(|(_, src)| src.canonicalize().ok().as_ref() == Some(&path))
+                            .map(|(key, _)| key).unwrap_or_else(|| path.file_name().unwrap_or_default().to_string_lossy().into_owned());
+                        (key, path)
+                    } else {
+                        let key = arg.to_str().ok_or_else(bad)?;
+                        (key.to_owned(), catalog_path(key)?)
+                    };
+                    if checkpoint.replace(path).is_some() { return Err(bad()); }
+                    request.set("checkpoint", key);
+                    continue;
+                }
+                if pair[0] == "--existing-dataset" {
                     let path = Path::new(pair.get(1).ok_or_else(bad)?).canonicalize().map_err(io_error)?;
-                    if !path.is_file() || slot.replace(path).is_some() { return Err(bad()); }
+                    if !path.is_file() || existing.replace(path).is_some() { return Err(bad()); }
                     continue;
                 }
                 let (slot, max) = match pair[0].to_str() {
@@ -275,12 +343,13 @@ pub fn training_cli(args: &[OsString]) -> SessionResult<()> {
             let dir = app_dir()?;
             let (python, runner) = runtime(&dir)?;
             let model = if checkpoint.is_none() { Some(weights(&dir)?) } else { None };
+            let initial_model = checkpoint.as_deref().map(CheckpointCopy::copy_from).transpose()?;
             let output = run_dir()?;
             println!("학습 결과 폴더 · {}", output.display());
             fs::write(output.join("inputs.json"), request.build().to_json()).map_err(io_error)?;
             let mut cmd = training_command(&python, &runner, &output, epochs.unwrap_or(12),
                 batch.unwrap_or(4), model.as_ref())?;
-            if let Some(path) = checkpoint { cmd.arg("--ds-checkpoint").arg(path); }
+            if let Some(copy) = &initial_model { cmd.arg("--ds-checkpoint").arg(copy.path()); }
             // 기존 학습 데이터 ZIP은 훈련에만 섞고, 검증은 DATASET의 tune 샘플로만 한다.
             if let Some(path) = existing { cmd.arg("--existing-dataset").arg(path); }
             let mut child = cmd.spawn().map_err(io_error)?;
@@ -319,6 +388,52 @@ impl Drop for Scratch {
     }
 }
 
+/// A private snapshot held for the lifetime of its consumer. On Windows the open
+/// read handle also excludes writers and deletion while Python is using the file.
+struct CheckpointCopy {
+    _reader: File,
+    work: Scratch,
+}
+
+impl CheckpointCopy {
+    fn copy_from(source: &Path) -> SessionResult<Self> {
+        if !source.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pt")) {
+            return Err(SessionError::bad_request("전체 가중치 파일(.pt)을 선택하세요."));
+        }
+        let mut input = Self::reader(source)?;
+        let meta = input.metadata().map_err(io_error)?;
+        if !meta.is_file() || meta.len() == 0 {
+            return Err(SessionError::bad_request("내용이 있는 전체 가중치 파일(.pt)을 선택하세요."));
+        }
+        let work = Scratch::new()?;
+        let mut output = File::create(work.dir.join("model.pt")).map_err(io_error)?;
+        if std::io::copy(&mut input, &mut output).map_err(io_error)? != meta.len() {
+            return Err(SessionError::bad_request("가중치를 복사하는 동안 파일 크기가 바뀌었습니다."));
+        }
+        drop(output);
+        Self::open(work)
+    }
+
+    fn reader(path: &Path) -> SessionResult<File> {
+        let mut options = fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(windows)] {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.share_mode(1); // FILE_SHARE_READ
+        }
+        options.open(path).map_err(io_error)
+    }
+
+    fn open(work: Scratch) -> SessionResult<Self> {
+        let reader = Self::reader(&work.dir.join("model.pt"))?;
+        Ok(Self { _reader: reader, work })
+    }
+
+    fn path(&self) -> PathBuf {
+        self.work.dir.join("model.pt")
+    }
+}
+
 fn run_local(python: PathBuf, script: &Path, args: &[&Path], work: &Path) -> SessionResult<()> {
     let mut command = Command::new(python);
     command.args(["-E","-P","-X","utf8","-u"]).arg(script).args(args).current_dir(work).stdin(Stdio::null());
@@ -332,6 +447,33 @@ fn run_local(python: PathBuf, script: &Path, args: &[&Path], work: &Path) -> Ses
         return Err(SessionError::bad_request(format!("처리 실패 · {}",err.lines().last().unwrap_or("실행 환경을 확인하세요."))));
     }
     Ok(())
+}
+
+fn write_pgm(path: &Path, width: usize, height: usize, pixels: &[u8]) -> SessionResult<()> {
+    if width == 0 || height == 0 || width.checked_mul(height) != Some(pixels.len()) {
+        return Err(SessionError::bad_request("입력 영상 크기와 화소 수가 다릅니다."));
+    }
+    let mut file = File::create(path).map_err(io_error)?;
+    write!(file, "P5\n{width} {height}\n255\n").map_err(io_error)?;
+    file.write_all(pixels).map_err(io_error)
+}
+
+fn read_region_ids(path: &Path, count: usize) -> SessionResult<Vec<u32>> {
+    let bad = || SessionError::bad_request("R3 영역 지도는 화소당 4바이트여야 합니다.");
+    let size = count.checked_mul(4).ok_or_else(bad)?;
+    let mut file = File::open(path).map_err(io_error)?;
+    let meta = file.metadata().map_err(io_error)?;
+    if !meta.is_file() || meta.len() != size as u64 { return Err(bad()); }
+    // Decode in bounded chunks so a large field needs only one full label buffer.
+    let mut ids = Vec::with_capacity(count);
+    let mut block = [0u8; 16384];
+    while ids.len() < count {
+        let len = ((count - ids.len()) * 4).min(block.len());
+        file.read_exact(&mut block[..len]).map_err(io_error)?;
+        ids.extend(block[..len].as_chunks::<4>().0.iter().copied().map(u32::from_le_bytes));
+    }
+    if file.read(&mut block[..1]).map_err(io_error)? != 0 { return Err(bad()); }
+    Ok(ids)
 }
 
 pub fn dataset_archive(mut bytes: &[u8]) -> SessionResult<Vec<u8>> {
@@ -352,11 +494,11 @@ pub fn dataset_archive(mut bytes: &[u8]) -> SessionResult<Vec<u8>> {
 
 impl Job {
     fn state(&mut self) -> SessionResult<&'static str> {
-        Ok(match self.child.try_wait().map_err(io_error)? {
-            None => "running",
-            Some(exit) if exit.success() && self.dir.join("training-result.json").is_file() && self.dir.join("unet.pt").is_file() => "done",
-            Some(_) => "failed",
-        })
+        let Some(exit) = self.child.try_wait().map_err(io_error)? else { return Ok("running"); };
+        self.initial_model = None;
+        Ok(if exit.success() && self.dir.join("training-result.json").is_file() && self.dir.join("unet.pt").is_file() {
+            "done"
+        } else { "failed" })
     }
 }
 
@@ -382,30 +524,32 @@ impl GpuTraining {
         Ok(gpu)
     }
 
-    pub fn prepare_checkpoint(self: &Arc<Self>, name: &str) -> SessionResult<pg_session::session::BoundaryCheckpoint> {
-        let source = checkpoint_catalog().remove(name)
-            .ok_or_else(|| SessionError::bad_request("가중치 파일을 찾을 수 없습니다. 내 PC에서 다시 선택하세요."))?;
-        let snapshot = Scratch::new()?;
-        fs::copy(source, snapshot.dir.join("model.pt")).map_err(io_error)?;
-        self.bind_checkpoint(snapshot, name, false)
+    pub fn prepare_checkpoint(self: &Arc<Self>, name: &str, pair: bool) -> SessionResult<BoundaryCheckpoint<CheckpointDetector>> {
+        let copy = CheckpointCopy::copy_from(&catalog_path(name)?)?;
+        self.bind_checkpoint(copy, name, false, pair)
     }
 
-    pub fn import_checkpoint(self: &Arc<Self>, name: &str, bytes: Vec<u8>) -> SessionResult<pg_session::session::BoundaryCheckpoint> {
+    pub fn import_checkpoint(self: &Arc<Self>, name: &str, bytes: Vec<u8>, pair: bool) -> SessionResult<BoundaryCheckpoint<CheckpointDetector>> {
         if !name.to_ascii_lowercase().ends_with(".pt") || bytes.is_empty() {
-            return Err(SessionError::bad_request("DS U-Net 전체 가중치(.pt)를 선택하세요."));
+            return Err(SessionError::bad_request("DS / ConvNeXt 전체 가중치(.pt)를 선택하세요."));
         }
         let snapshot = Scratch::new()?;
         fs::write(snapshot.dir.join("model.pt"), bytes).map_err(io_error)?;
-        self.bind_checkpoint(snapshot, name, true)
+        self.bind_checkpoint(CheckpointCopy::open(snapshot)?, name, true, pair)
     }
 
-    fn bind_checkpoint(self: &Arc<Self>, snapshot: Scratch, name: &str, imported: bool) -> SessionResult<pg_session::session::BoundaryCheckpoint> {
-        let model = snapshot.dir.join("model.pt");
-        write_modules(&snapshot.dir)?;
-        run_local(python_path(&app_dir()?)?, &snapshot.dir.join("grain_annotation.py"),
-            &[Path::new("--inspect-checkpoint"), Path::new("--checkpoint"), &model, Path::new("--work"), &snapshot.dir],
-            &snapshot.dir)?;
-        let sha256 = fs::read_to_string(snapshot.dir.join("sha256.txt")).map_err(io_error)?;
+    fn bind_checkpoint(self: &Arc<Self>, copy: CheckpointCopy, name: &str, imported: bool, pair: bool) -> SessionResult<BoundaryCheckpoint<CheckpointDetector>> {
+        let model = copy.path();
+        let dir = &copy.work.dir;
+        write_modules(dir)?;
+        let python = python_path(&app_dir()?)?;
+        run_local(python, &dir.join("grain_annotation.py"),
+            &[Path::new("--inspect-checkpoint"), Path::new("--checkpoint"), &model, Path::new("--work"), dir], dir)?;
+        let sha256 = fs::read_to_string(dir.join("sha256.txt")).map_err(io_error)?;
+        if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+            return Err(SessionError::bad_request("가중치 SHA-256을 확인할 수 없습니다."));
+        }
+        if pair { verify_pair_checkpoint(dir)?; }
         let name = if imported {
             let stem = Path::new(name).file_stem().and_then(|s| s.to_str()).unwrap_or("model");
             let stem: String = stem.chars().take(64).map(|c| {
@@ -417,7 +561,7 @@ impl GpuTraining {
             // Publish a complete independent copy. Windows readers keep using their own snapshot.
             let dest = library.join(&filename);
             if !dest.is_file() {
-                let staged = snapshot.dir.join("validated.pt");
+                let staged = dir.join("validated.pt");
                 fs::copy(&model, &staged).map_err(io_error)?;
                 if let Err(err) = fs::rename(&staged, &dest) && !dest.is_file() {
                     return Err(io_error(err));
@@ -426,13 +570,18 @@ impl GpuTraining {
             format!("local/{filename}")
         } else { name.to_owned() };
         let training = Arc::clone(self);
-        Ok(pg_session::session::BoundaryCheckpoint {
-            name, sha256,
-            detector: Arc::new(move |method, image, roi, cutoff| {
+        let detector = if pair {
+            CheckpointDetector::Pair(Arc::new(move |raw, contrast, roi| {
+                training.pair_regions((raw.w, raw.h), &raw.data, &contrast.data, &roi.data, &copy.path())
+                    .map_err(|err| err.message)
+            }))
+        } else {
+            CheckpointDetector::Edges(Arc::new(move |method, image, roi, cutoff| {
                 training.boundaries_with_model(method, (image.w, image.h), &image.data, &roi.data, cutoff,
-                    Some(&snapshot.dir.join("model.pt"))).map_err(|e| e.message)
-            }),
-        })
+                    Some(&copy.path())).map_err(|e| e.message)
+            }))
+        };
+        Ok(BoundaryCheckpoint { name, sha256, detector })
     }
 
     pub fn boundaries(
@@ -440,6 +589,25 @@ impl GpuTraining {
         contrast: &[u8], roi: &[u8], cutoff: f64,
     ) -> SessionResult<Vec<u8>> {
         self.boundaries_with_model(method, (width, height), contrast, roi, cutoff, None)
+    }
+
+    fn pair_regions(&self, (width, height): (usize, usize), raw: &[u8], contrast: &[u8],
+        roi: &[u8], model: &Path) -> SessionResult<Vec<u32>> {
+        if raw.len() != roi.len() || !roi.iter().any(|&v| v != 0) {
+            return Err(SessionError::bad_request("R3 분석 영역 크기와 내용을 확인하세요."));
+        }
+        let _slot = self.reserve_inference()?;
+        let work = Scratch::new()?;
+        write_modules(&work.dir)?;
+        let worker = write_pair_modules(&work.dir)?;
+        write_pgm(&work.dir.join("image.pgm"), width, height, raw)?;
+        write_pgm(&work.dir.join("contrast.pgm"), width, height, contrast)?;
+        fs::write(work.dir.join("roi.raw"), roi).map_err(io_error)?;
+        run_local(python_path(&app_dir()?)?, &worker, &[
+            Path::new("--work"), &work.dir, Path::new("--checkpoint"), model,
+            Path::new("--pair-threshold"), Path::new("0.4"),
+        ], &work.dir)?;
+        read_region_ids(&work.dir.join("regions.u32le"), raw.len())
     }
 
     fn boundaries_with_model(
@@ -450,11 +618,7 @@ impl GpuTraining {
         let _slot = self.reserve_inference()?;
         let work = Scratch::new()?;
         write_modules(&work.dir)?;
-        {
-            let mut file = File::create(work.dir.join("contrast.pgm")).map_err(io_error)?;
-            write!(file, "P5\n{width} {height}\n255\n").map_err(io_error)?;
-            file.write_all(contrast).map_err(io_error)?;
-        }
+        write_pgm(&work.dir.join("contrast.pgm"), width, height, contrast)?;
         fs::write(work.dir.join("roi.raw"), roi).map_err(io_error)?;
         let cutoff = cutoff.to_string();
         let mut args = vec![Path::new("--detect"), Path::new(method.id()), Path::new("--work"), &work.dir,
@@ -505,7 +669,7 @@ impl GpuTraining {
         let dir = app_dir()?;
         let (python,runner) = runtime(&dir)?;
         let mut files = Vec::new();
-        let input = match config.get("source").and_then(Value::as_str) {
+        let mut input = match config.get("source").and_then(Value::as_str) {
             Some("zip") => {
                 let sizes = config.get("sizes").and_then(Value::as_array).filter(|a| !a.is_empty() && a.len()<=500).ok_or_else(bad)?;
                 let mut rest = payload;
@@ -540,9 +704,18 @@ impl GpuTraining {
                 return Err(SessionError::not_ready("DS U-Net 분석이 끝난 뒤 학습을 시작하세요."));
             }
         };
-        let model = match config.get("model").and_then(Value::as_str) {
-            Some("ds-unet") => Some(weights(&dir)?),
-            None | Some("local-unet") => None,
+        let checkpoint = match config.get("checkpoint") {
+            None | Some(Value::Null) => None,
+            Some(Value::Str(key)) if !key.is_empty() => Some(key.clone()),
+            _ => return Err(SessionError::bad_request("가중치 목록에서 시작 파일을 선택하세요.")),
+        };
+        let (model, initial_model) = match (config.get("model").and_then(Value::as_str), checkpoint.as_deref()) {
+            (Some("ds-unet"), Some(key)) => {
+                input.set("checkpoint", key);
+                (None, Some(CheckpointCopy::copy_from(&catalog_path(key)?)?))
+            }
+            (Some("ds-unet"), None) => (Some(weights(&dir)?), None),
+            (None | Some("local-unet"), None) => (None, None),
             _ => return Err(SessionError::bad_request("지원하지 않는 학습 모델입니다.")),
         };
         let output = run_dir()?;
@@ -552,6 +725,7 @@ impl GpuTraining {
         let data = output.join("inputs.json");
         fs::write(&data,input.build().to_json()).map_err(io_error)?;
         let mut command = training_command(&python, &runner, &output, epochs, 8, model.as_ref())?;
+        if let Some(copy) = &initial_model { command.arg("--ds-checkpoint").arg(copy.path()); }
         let log = File::create(output.join("training.log")).map_err(io_error)?;
         command.stderr(Stdio::from(log.try_clone().map_err(io_error)?)).stdout(Stdio::from(log));
         #[cfg(windows)] {
@@ -559,7 +733,7 @@ impl GpuTraining {
             command.creation_flags(0x08000000);
         }
         let child = command.spawn().map_err(io_error)?;
-        *slot = Some(Job {child,dir:output});
+        *slot = Some(Job { child, dir: output, checkpoint, initial_model });
         Ok(Obj::new().put("ok",true).build())
     }
 
@@ -575,9 +749,15 @@ impl GpuTraining {
             log.take(8192).read_to_end(&mut bytes).map_err(io_error)?;
             info = info.put("state",state).put("log",String::from_utf8_lossy(&bytes)).put("dir",job.dir.to_string_lossy())
                 .put("id",job.dir.file_name().map(|n| n.to_string_lossy()));
+            if let Some(key) = &job.checkpoint { info.set("checkpoint", key); }
             if state=="done" {
                 let result = fs::read_to_string(job.dir.join("training-result.json")).map_err(io_error)?;
-                info = info.put("result",Value::parse(&result).map_err(|e| SessionError::storage(e.to_string()))?);
+                let mut result = Value::parse(&result).map_err(|e| SessionError::storage(e.to_string()))?;
+                if let (Some(key), Value::Obj(fields)) = (&job.checkpoint, &mut result) {
+                    fields.retain(|(name, _)| name != "checkpoint");
+                    fields.push(("checkpoint".into(), Value::from(key)));
+                }
+                info = info.put("result",result);
             }
         } else { info = info.put("state","idle"); }
         Ok(info.build())

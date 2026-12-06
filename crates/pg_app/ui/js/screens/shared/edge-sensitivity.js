@@ -22,6 +22,8 @@ export function saveBoundaryPlan(api, draft) {
 }
 
 function checkpointLabel(id) {
+    if (id === "r3-ds384.pt") return "R3 DS 384 · 배포 기준";
+    if (id === "r3-convnext384.pt") return "R3 ConvNeXt 384 · 비교용";
     const imported = /^local\/([0-9a-f]{64})--(.+)$/u.exec(id);
     return imported ? imported[2] + " · " + imported[1].slice(0, 8) : id;
 }
@@ -31,7 +33,10 @@ function settingsFields(ui, config, key, onEdit = () => {}) {
     const hint = h("p", { id: uid("method-help"), class: "ui-field-hint", role: "status" });
     const method = ui.select({
         label: "경계 검출 방법", options: config.choices, value: initial.method,
-        onChange(value) { describe(value); method.setError(""); onEdit(); }
+        onChange(value) {
+            updateFiles(files, value === "r3_ds_pair" ? "r3-ds384.pt" : checkpoint.get());
+            describe(value); method.setError(""); onEdit();
+        }
     });
     method.select.setAttribute("aria-describedby", method.select.getAttribute("aria-describedby") + " " + hint.id);
     method.el.append(hint);
@@ -45,10 +50,18 @@ function settingsFields(ui, config, key, onEdit = () => {}) {
     });
     function updateFiles(nextFiles, value) {
         files = nextFiles;
-        const options = files.map(name => ({ value: name, label: checkpointLabel(name) }));
+        const pair = method.get() === "r3_ds_pair";
+        const choices = pair
+            ? files.filter(name => !["r3-convnext384.pt", "add900-e17.pt", "label192-real109.pt", "paper-unet.pt"].includes(name))
+            : files;
+        const options = choices.map(name => ({ value: name, label: checkpointLabel(name) }));
         if (picked) options.push({ value: pending, label: picked.name + " · 선택한 파일" });
+        if (pair && !choices.includes("r3-ds384.pt")) {
+            options.unshift({ value: "", label: "R3 DS 계보의 가중치 파일을 선택하세요" });
+        }
         if (!options.length) options.push({ value: "", label: "PC에서 파일을 선택하세요" });
-        checkpoint.setOptions(options, options.some(option => option.value === value) ? value : options[0].value);
+        const preferred = pair && choices.includes("r3-ds384.pt") ? "r3-ds384.pt" : options[0].value;
+        checkpoint.setOptions(options, options.some(option => option.value === value) ? value : preferred);
     }
     updateFiles(files, initial.checkpoint);
     const picker = h("input", { type: "file", accept: ".pt", hidden: true });
@@ -84,7 +97,9 @@ function settingsFields(ui, config, key, onEdit = () => {}) {
         hint: "높일수록 약한 경계도 후보에 포함합니다.", onInput: onEdit, onChange: onEdit
     });
     function describe(value) {
-        modelFields.hidden = value !== "ds_checkpoint";
+        const pair = value === "r3_ds_pair";
+        modelFields.hidden = value !== "ds_checkpoint" && !pair;
+        slider.el.hidden = contrast.el.hidden = pair;
         profile.el.hidden = !value.startsWith("ds_");
         hint.textContent = value === "ds_unet_initial"
             ? "학습 이력이 없는 모델로 실행합니다. 고정 시드로 초기화하며 결정립 경계 정확도는 검증되지 않았습니다. 로컬 PyTorch 환경이 필요합니다."
@@ -92,7 +107,7 @@ function settingsFields(ui, config, key, onEdit = () => {}) {
                 ? "배포한 DS.pt와 best-head.pt로 실행합니다. 영상을 8방향으로 돌려 평균한 점수를 쓰고, 점수가 약한 영상은 문턱을 자동으로 낮춥니다. 로컬 PyTorch 환경이 필요합니다."
                 : value === "ds_checkpoint"
                     ? "민감도 40은 파일에 저장된 경계 문턱을 사용합니다. 영상을 8방향으로 돌려 평균한 점수를 쓰고, 점수가 약한 영상은 문턱을 자동으로 낮춥니다."
-                    : "";
+                    : pair ? "기본 대비 보정과 병합 문턱 0.4를 사용합니다. R3 DS 배포 가중치 또는 이 모델에서 이어 학습한 DS 파일을 선택하세요. 반환된 영역으로 결정립 크기를 측정합니다." : "";
         hint.hidden = !hint.textContent;
     }
     describe(initial.method);
@@ -104,14 +119,14 @@ function settingsFields(ui, config, key, onEdit = () => {}) {
             }
         },
         showError(message) {
-            const field = method.get() === "ds_checkpoint" ? checkpoint : method;
+            const field = modelFields.hidden ? method : checkpoint;
             field.setError(message);
             field.select.focus();
         },
         values: () => ({ case: key, method: method.get(), contrast: contrast.get(), value: slider.get(),
-            checkpoint: method.get() === "ds_checkpoint" && checkpoint.get() !== pending ? checkpoint.get() : "",
-            file: method.get() === "ds_checkpoint" && checkpoint.get() === pending ? picked : null,
-            weak_profile: method.get().startsWith("ds_") && profile.get() === "weak" }),
+            checkpoint: !modelFields.hidden && checkpoint.get() !== pending ? checkpoint.get() : "",
+            file: !modelFields.hidden && checkpoint.get() === pending ? picked : null,
+            weak_profile: method.get() === "r3_ds_pair" ? initial.weak_profile : method.get().startsWith("ds_") && profile.get() === "weak" }),
         setDisabled(disabled) {
             browse.disabled = method.select.disabled = checkpoint.select.disabled = profile.select.disabled = contrast.select.disabled = disabled;
             slider.setDisabled(disabled);
@@ -219,10 +234,11 @@ export function sensitivityControls(ctx) {
                     const config = view.edge_sensitivity;
                     const choice = config.choices.find((option) => option.value === config.methods[key]);
                     const profile = config.contrast_choices.find((option) => option.value === config.contrasts[key]);
-                    const model = config.methods[key] === "ds_checkpoint" && config.checkpoints?.[key]
+                    const pair = config.methods[key] === "r3_ds_pair";
+                    const model = config.checkpoints?.[key]
                         ? " (" + checkpointLabel(config.checkpoints[key]) + ")" : "";
-                    button.title = "결정립 명암 대비 · " + profile.label;
-                    button.querySelector("span").textContent = name + " · " + choice.label + model + " 민감도 " + value;
+                    button.title = "결정립 명암 대비 · " + (pair ? "기본 CLAHE" : profile.label);
+                    button.querySelector("span").textContent = name + " · " + choice.label + model + (pair ? "" : " 민감도 " + value);
                 }
             }
         }

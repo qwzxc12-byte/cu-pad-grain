@@ -1,5 +1,6 @@
 """GPU assistance and transfer learning for the manual Cu annotation workspace."""
 import argparse
+import hashlib
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -9,10 +10,39 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import numpy as np
 from PIL import Image
 import torch
-from grain_nn import (calibrated_centerlines, read_gray, labeled_region, label_boundaries, optional_mask, run_rust,
-                      save_checkpoint)
+from grain_nn import (COMPANY_SELECTION, calibrated_centerlines, read_gray, labeled_region, label_boundaries,
+                      optional_mask, run_rust, save_checkpoint, selection_rank)
 from grain_finetune_s4 import TUNABLE, objective, patch, restore
 from grain_zpr19 import GrainBoundaryDS, averaged_scores, checkpoint_hash, load_model, network_scores
+
+
+R3_FORMAT = "grain-r3-384-cnn/v1"
+ARCHITECTURES = {"ds": "GrainBoundaryDS", "convnext": "arch192:convnext-unet"}
+PREPROCESSING = "runner-contrast/u8-div255-edge-pad32-tile1024-halo128-d4-mean/v1"
+THRESHOLD_POLICY = "roi-p95-calibrated-centerlines/v1"
+R3_DS_SHA256 = "8fd592b7127aec6eb057455bf4aad46b26ccfa147d7171175f87704993e8db9f"
+# SHA-256 over sorted (name + NUL, native tensor bytes) of all immutable Phase 6 DS layers.
+R3_DS_FROZEN_SHA256 = "3407ce9add7f048cfd844657cfb37d5eb7d84f9d4bbc9b650177be6564319d73"
+
+
+def is_sha256(value):
+    return isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+
+
+def ds_pair_compatible(model, state, digest):
+    if digest == R3_DS_SHA256:
+        return True
+    parent = state.get("starting_checkpoint_sha256")
+    if (model.development_identity_sha256 is None or not is_sha256(parent) or
+            state.get("r3_pair_root_sha256", parent) != R3_DS_SHA256):
+        return False
+    # Confirm the inherited weights as well as the declared lineage; only the company decoder can differ.
+    frozen = hashlib.sha256()
+    for name, tensor in sorted(model.state_dict().items()):
+        if name.partition(".")[0] not in TUNABLE:
+            frozen.update(name.encode("ascii") + b"\0")
+            frozen.update(memoryview(tensor.detach().contiguous().numpy()).cast("B"))
+    return frozen.hexdigest() == R3_DS_FROZEN_SHA256
 
 
 def starting_model(base, head, device="cuda"):
@@ -28,22 +58,71 @@ def starting_model(base, head, device="cuda"):
     return model, float(adaptation["threshold"])
 
 
-def boundary_mask(model, gray, roi, threshold):
-    scores = averaged_scores(model, gray)
-    if not np.isfinite(scores).all():
+@torch.inference_mode()
+def boundary_scores(model, gray):
+    """Native R3 probability on an entire runner contrast field, before any ROI or cutoff."""
+    if gray.ndim != 2 or gray.dtype != np.uint8 or not gray.size:
+        raise ValueError("Expected a nonempty 2D uint8 runner contrast field")
+    model.eval()
+    with torch.backends.cudnn.flags(benchmark=False, deterministic=True, enabled=True,
+                                    allow_tf32=torch.backends.cudnn.allow_tf32):
+        scores = averaged_scores(model, gray)
+    if (scores.shape != gray.shape or scores.dtype != np.float32 or
+            not np.isfinite(scores).all() or scores.min() < 0 or scores.max() > 1):
         raise ValueError("CNN 경계 점수를 계산할 수 없습니다.")
-    return calibrated_centerlines(scores, roi, threshold)
+    return scores
 
 
-def trained_model(path, device):
+def r3_scores(checkpoint, contrast, device):
+    """Load a DS or ConvNeXt checkpoint and return its native, unthresholded field probabilities."""
+    model, _ = trained_model(checkpoint, device)
+    return boundary_scores(model, contrast)
+
+
+def boundary_mask(model, gray, roi, threshold):
+    return calibrated_centerlines(boundary_scores(model, gray), roi, threshold)
+
+
+def trained_model(path, device, *, fingerprint=False):
     if path is None:
         raise ValueError("학습한 .pt 파일을 선택하세요.")
-    state = torch.load(path, weights_only=True, map_location="cpu")
-    if not isinstance(state, dict) or state.get("architecture") != "GrainBoundaryDS" or "state_dict" not in state:
-        raise ValueError("GrainBoundaryDS 형식의 전체 가중치 파일이 필요합니다.")
-    model = GrainBoundaryDS()
+    with Path(path).open("rb") as stream:
+        state = torch.load(stream, weights_only=True, map_location="cpu")
+        r3_ds = isinstance(state, dict) and state.get("format") == R3_FORMAT and state.get("arch") == "ds"
+        digest = None
+        if fingerprint or r3_ds:
+            stream.seek(0)
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    if not isinstance(state, dict) or "state_dict" not in state:
+        raise ValueError("DS 또는 ConvNeXt의 전체 체크포인트가 필요합니다.")
+    architecture = state.get("architecture")
+    if architecture not in ARCHITECTURES.values():
+        raise ValueError(f"지원하지 않는 체크포인트 구조입니다: {architecture}")
+    r3 = state.get("format") == R3_FORMAT
+    if "format" in state and not r3:
+        raise ValueError("지원하지 않는 체크포인트 형식입니다.")
+    if r3 and (ARCHITECTURES.get(state.get("arch")) != architecture or state.get("input") != "runner-contrast"):
+        raise ValueError("R3 체크포인트의 구조 또는 입력 영상 정보가 일치하지 않습니다.")
+    if (state.get("preprocessing", PREPROCESSING) != PREPROCESSING or
+            state.get("threshold_policy", THRESHOLD_POLICY) != THRESHOLD_POLICY):
+        raise ValueError("지원하지 않는 경계 전처리 또는 문턱 보정 방식입니다.")
+    if architecture == ARCHITECTURES["ds"]:
+        model = GrainBoundaryDS()
+    else:
+        from label192.arch192 import EncoderUNet
+        model = EncoderUNet("convnext_tiny", pretrained=False)
     model.load_state_dict(state["state_dict"], strict=True)
-    threshold = float(state.get("threshold", state.get("starting_threshold", 0.65)))
+    model.starting_checkpoint_sha256 = digest
+    identities = state.get("development_identity_sha256")
+    if identities is not None:
+        if not isinstance(identities, dict) or set(identities) != {"dies", "originals"}:
+            raise ValueError("Invalid company development identity metadata")
+        for items in identities.values():
+            if not isinstance(items, list) or not items or not all(is_sha256(s) for s in items):
+                raise ValueError("Invalid company development SHA-256 list")
+    model.development_identity_sha256 = identities
+    model.pair_compatible = r3_ds and ds_pair_compatible(model, state, digest)
+    threshold = float(state.get("threshold", state.get("starting_threshold", 0.50 if r3 else 0.65)))
     if not np.isfinite(threshold) or not 0 <= threshold <= 1:
         raise ValueError("저장된 가중치의 경계 문턱을 확인하세요.")
     return model.eval().to(device), threshold
@@ -123,14 +202,14 @@ def existing_batch(existing, indices, rng):
     return batch
 
 
-def train(args, rows, base, head, *, starting=None, existing=None):
+def train(args, rows, base, head, *, starting=None, existing=None, validate_epoch=None):
     with TemporaryDirectory(prefix="ds-patches-", dir=args.run) as directory:
         samples = prepare_patches(args, rows, Path(directory))
         model, threshold = starting if starting is not None else starting_model(base, head)
-        return train_patches(args, samples, model, threshold, existing)
+        return train_patches(args, samples, model, threshold, existing, validate_epoch)
 
 
-def train_patches(args, samples, model, threshold, existing=None):
+def train_patches(args, samples, model, threshold, existing=None, validate_epoch=None):
     torch.manual_seed(args.seed)
     torch.backends.cudnn.deterministic = True
     torch.backends.cudnn.benchmark = False
@@ -138,20 +217,32 @@ def train_patches(args, samples, model, threshold, existing=None):
     # A separate stream keeps the company patch draws identical with or without existing data.
     existing_rng = np.random.default_rng(args.seed + 1)
     existing_order = np.empty(0, dtype=np.int64)
+    arch = "ds" if isinstance(model, GrainBoundaryDS) else "convnext"
+    tunable = (TUNABLE if arch == "ds" else
+               ("up2", "up1", "up0", "sideout3", "sideout2", "final_conv"))
+    device = next(model.parameters()).device
     model.eval().requires_grad_(False)
-    for name in TUNABLE:
-        getattr(model, name).train().requires_grad_(True)
+    for name in tunable:
+        getattr(model, name).requires_grad_(True)
     optimizer = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=.00025)
     logits = {}
     def capture(name):
         def save(_, inputs, output):
-            logits[name] = output
+            if torch.is_grad_enabled():
+                logits[name] = output
         return save
     hooks = [getattr(model,n).register_forward_hook(capture(n)) for n in ("final_conv","sideout2","sideout3")]
     history = []
+    validation_history = []
+    best_weights = None
+    best_rank = None
+    best_epoch = None
+    best_threshold = threshold
     batch_size = min(4,args.batch)
     try:
         for epoch in range(args.epochs):
+            for name in tunable:
+                getattr(model, name).train()
             order = rng.permutation(np.repeat(np.arange(len(samples)),8))
             batches = [(False, order[offset:offset+batch_size]) for offset in range(0,len(order),batch_size)]
             if existing is not None:
@@ -165,7 +256,7 @@ def train_patches(args, samples, model, threshold, existing=None):
             for from_existing, indices in batches:
                 batch = (existing_batch(existing, indices, existing_rng) if from_existing else
                          np.stack([sample_patch(samples[i],j,rng) for j,i in enumerate(indices)]))
-                x, target, valid, weak = torch.from_numpy(batch).to("cuda",dtype=torch.float32).split(1,dim=1)
+                x, target, valid, weak = torch.from_numpy(batch).to(device,dtype=torch.float32).split(1,dim=1)
                 optimizer.zero_grad(set_to_none=True)
                 loss = objective(logits,model(x/255),target,valid,weak)
                 if not torch.isfinite(loss):
@@ -176,12 +267,39 @@ def train_patches(args, samples, model, threshold, existing=None):
                 losses.append(loss.detach().item())
                 logits.clear()
             history.append(float(np.mean(losses)))
-            print(f"DS U-Net epoch {epoch+1}/{args.epochs} loss {history[-1]:.4f}",flush=True)
+            print(f"{ARCHITECTURES[arch]} epoch {epoch+1}/{args.epochs} loss {history[-1]:.4f}",flush=True)
+            if validate_epoch is not None:
+                with torch.inference_mode():
+                    selected, metrics = validate_epoch(model.eval())
+                if metrics["final_f1"] is None or not np.isfinite(metrics["final_f1"]):
+                    raise ValueError("검증용(tune) grain 라벨에서 최종 경계 F1을 계산할 수 없습니다.")
+                validation_history.append({"epoch": epoch+1, "threshold": selected, **metrics,
+                                           "selection_criterion": COMPANY_SELECTION})
+                rank = selection_rank(metrics)
+                if best_rank is None or rank > best_rank:
+                    best_rank, best_threshold, best_epoch = rank, selected, epoch+1
+                    # All other modules stay frozen in eval mode, including their running statistics.
+                    best_weights = {key: value.detach().cpu().clone() for key, value in model.state_dict().items()
+                                    if key.partition(".")[0] in tunable}
+                print(f"tune count/ECD error {metrics['mean_count_size_error']} · "
+                      f"cutoff {selected:g} · best epoch {best_epoch}", flush=True)
     finally:
         for hook in hooks:
             hook.remove()
-    save_checkpoint(torch, {"architecture":"GrainBoundaryDS","state_dict":model.state_dict(),"loss":history,
-                "epochs":args.epochs,"seed":args.seed,"starting_threshold":threshold},args.run/"unet.pt")
+    if best_weights is not None:
+        model.load_state_dict({**model.state_dict(), **best_weights}, strict=True)
+    checkpoint = {
+        "format": R3_FORMAT, "architecture": ARCHITECTURES[arch], "arch": arch, "input": "runner-contrast",
+        "preprocessing": PREPROCESSING, "threshold_policy": THRESHOLD_POLICY, "state_dict": model.state_dict(),
+        "loss": history, "epochs": args.epochs, "epoch": best_epoch or args.epochs, "seed": args.seed,
+        "best_epoch": best_epoch, "validation_history": validation_history,
+        "selection_criterion": COMPANY_SELECTION if best_epoch is not None else None,
+        "development_identity_sha256": getattr(model, "development_identity_sha256", None),
+        "r3_pair_root_sha256": R3_DS_SHA256 if getattr(model, "pair_compatible", False) else None,
+        "threshold": best_threshold, "starting_threshold": threshold,
+        "starting_checkpoint_sha256": getattr(model, "starting_checkpoint_sha256", None),
+    }
+    save_checkpoint(torch, checkpoint, args.run/"unet.pt")
     return model.eval(), history
 
 
@@ -197,8 +315,9 @@ if __name__ == "__main__":
         p.add_argument("--"+key, type=Path)
     a = p.parse_args()
     if a.inspect_checkpoint:
-        trained_model(a.checkpoint, "cpu")
-        (a.work / "sha256.txt").write_text(checkpoint_hash(a.checkpoint), encoding="ascii")
+        model, threshold = trained_model(a.checkpoint, "cpu", fingerprint=True)
+        (a.work / "sha256.txt").write_text(model.starting_checkpoint_sha256, encoding="ascii")
+        (a.work / "pair_compatible.txt").write_text("1" if model.pair_compatible else "0", encoding="ascii")
         sys.exit(0)
     if a.detect not in ("ds_unet_initial", "ds_checkpoint") and (a.base is None or a.head is None):
         p.error("기본 가중치와 합성 학습 가중치가 필요합니다.")

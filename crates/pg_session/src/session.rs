@@ -66,10 +66,16 @@ pub(crate) struct Progress {
 }
 
 #[derive(Clone)]
-pub struct BoundaryCheckpoint {
+pub struct BoundaryCheckpoint<D = Arc<pg_pipeline::pipeline::DsDetector>> {
     pub name: String,
     pub sha256: String,
-    pub detector: Arc<pg_pipeline::pipeline::DsDetector>,
+    pub detector: D,
+}
+
+#[derive(Clone)]
+pub enum CheckpointDetector {
+    Edges(Arc<pg_pipeline::pipeline::DsDetector>),
+    Pair(Arc<pg_pipeline::pipeline::PairSegmenter>),
 }
 
 /// 세션.
@@ -84,7 +90,7 @@ pub struct Session {
     pub(crate) edge_sensitivity: BTreeMap<Case, u8>,
     pub(crate) edge_methods: BTreeMap<Case, pg_pipeline::EdgeMethod>,
     pub(crate) ds_detector: Option<Arc<pg_pipeline::pipeline::DsDetector>>,
-    pub(crate) checkpoints: BTreeMap<Case, BoundaryCheckpoint>,
+    pub(crate) checkpoints: BTreeMap<Case, BoundaryCheckpoint<CheckpointDetector>>,
     pub(crate) checkpoint_choices: Vec<String>,
     pub(crate) weak_profile: BTreeSet<Case>,
     contrast_profiles: BTreeMap<Case, ContrastProfile>,
@@ -1029,7 +1035,8 @@ impl Session {
         for entry in self.images.values_mut() {
             if matches!(entry.analysis, AnalysisSlot::Failed { .. })
                 && matches!(entry.case().and_then(|case| self.edge_methods.get(&case)),
-                    Some(pg_pipeline::EdgeMethod::DsUnetInitial | pg_pipeline::EdgeMethod::DsUnetAdapted | pg_pipeline::EdgeMethod::DsCheckpoint))
+                    Some(pg_pipeline::EdgeMethod::DsUnetInitial | pg_pipeline::EdgeMethod::DsUnetAdapted
+                        | pg_pipeline::EdgeMethod::DsCheckpoint | pg_pipeline::EdgeMethod::R3DsPair))
             {
                 entry.analysis = AnalysisSlot::None;
             }
@@ -1079,6 +1086,17 @@ impl Session {
         &mut self, case: Case, value: f64, method: Option<pg_pipeline::EdgeMethod>,
         contrast: Option<ContrastProfile>, checkpoint: Option<BoundaryCheckpoint>, weak: Option<bool>,
     ) -> SessionResult<()> {
+        let checkpoint = checkpoint.map(|model| BoundaryCheckpoint {
+            name: model.name, sha256: model.sha256, detector: CheckpointDetector::Edges(model.detector),
+        });
+        self.set_model_plan(case, value, method, contrast, checkpoint, weak)
+    }
+
+    pub fn set_model_plan(
+        &mut self, case: Case, value: f64, method: Option<pg_pipeline::EdgeMethod>,
+        contrast: Option<ContrastProfile>, checkpoint: Option<BoundaryCheckpoint<CheckpointDetector>>,
+        weak: Option<bool>,
+    ) -> SessionResult<()> {
         self.require_stage(&[Stage::Roi, Stage::Results], "경계 검출 설정")?;
         if !(0.0..=100.0).contains(&value) || value.fract() != 0.0 {
             return Err(SessionError::bad_request("경계 민감도는 0~100 사이의 정수로 넣어 주세요."));
@@ -1089,14 +1107,17 @@ impl Session {
         let current = self.settings(case);
         let method = method.unwrap_or(current.edge_method);
         let previous_contrast = self.contrast_profile(case);
-        let contrast = contrast.unwrap_or(previous_contrast);
-        let using_file = method == pg_pipeline::EdgeMethod::DsCheckpoint;
+        let pair = method == pg_pipeline::EdgeMethod::R3DsPair;
+        let contrast = if pair { previous_contrast } else { contrast.unwrap_or(previous_contrast) };
+        let using_file = pair || method == pg_pipeline::EdgeMethod::DsCheckpoint;
         let selected = if using_file {
             Some(checkpoint.or_else(|| self.checkpoints.get(&case).cloned())
+                .filter(|model| matches!(&model.detector, CheckpointDetector::Pair(_)) == pair)
                 .ok_or_else(|| SessionError::bad_request("학습한 가중치 파일을 선택하세요."))?)
         } else { None };
-        let weak = method.ds_threshold(value).is_some() && weak.unwrap_or(self.weak_profile.contains(&case));
-        fn identity(model: &BoundaryCheckpoint) -> (&str, &str) { (&model.name, &model.sha256) }
+        let previous_weak = self.weak_profile.contains(&case);
+        let weak = if pair { previous_weak } else { method.ds_threshold(value).is_some() && weak.unwrap_or(previous_weak) };
+        fn identity(model: &BoundaryCheckpoint<CheckpointDetector>) -> (&str, &str) { (&model.name, &model.sha256) }
         if current.edge_sensitivity != value || current.edge_method != method || contrast != previous_contrast
             || selected.as_ref().map(identity) != self.checkpoints.get(&case).map(identity)
             || weak != self.weak_profile.contains(&case)

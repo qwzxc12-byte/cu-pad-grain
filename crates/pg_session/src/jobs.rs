@@ -22,11 +22,11 @@ use pg_pipeline::{
 
 use crate::image::{AnalysisSlot, ImageEntry, VoidSlot, regions_for};
 use crate::model::Stage;
-use crate::session::{Running, Session};
+use crate::session::{CheckpointDetector, Running, Session};
 
 /// 이미지 한 장의 분석 입력.
 pub(crate) struct JobSpec {
-    ds_detector: Option<Arc<pg_pipeline::pipeline::DsDetector>>,
+    detector: Option<CheckpointDetector>,
     pub(crate) key: String,
     pub(crate) settings: Settings,
     pub(crate) outline: Polygon,
@@ -124,8 +124,9 @@ fn run_analysis(
         cancel: Some(cancel),
         progress: Some(&mut on_stage),
     };
-    let analysis = match spec.ds_detector.as_deref() {
-        Some(detector) => pg_pipeline::pipeline::analyze_with_ds_detector(&input, cache, &mut opts, detector),
+    let analysis = match &spec.detector {
+        Some(CheckpointDetector::Edges(detect)) => pg_pipeline::pipeline::analyze_with_ds_detector(&input, cache, &mut opts, detect.as_ref()),
+        Some(CheckpointDetector::Pair(segment)) => pg_pipeline::pipeline::analyze_with_pair_segmenter(&input, cache, &mut opts, segment.as_ref()),
         None => pg_pipeline::analyze(&input, cache, &mut opts),
     };
     match analysis {
@@ -237,6 +238,10 @@ impl Session {
             checkpoint_sha256: self.checkpoints.get(&case).map(|m| m.sha256.clone()),
             ..defaults
         };
+        // The R3 field runner prepared its CNN input with the stock S1–S3 settings.
+        if settings.edge_method == pg_pipeline::EdgeMethod::R3DsPair {
+            return settings;
+        }
         if self.weak_profile.contains(&case) {
             // The experiment used the evaluation runner defaults with these two overrides.
             settings.seed_depth = 0.5;
@@ -286,7 +291,8 @@ impl Session {
         };
         let vk = e.void_key();
         Ok(JobSpec {
-            ds_detector: self.checkpoints.get(&case).map(|m| Arc::clone(&m.detector)).or_else(|| self.ds_detector.clone()),
+            detector: self.checkpoints.get(&case).map(|m| m.detector.clone())
+                .or_else(|| self.ds_detector.clone().map(CheckpointDetector::Edges)),
             key: key_of(e, &settings, outline, bond, vk.as_deref(), px, gm),
             settings,
             outline: outline.clone(),

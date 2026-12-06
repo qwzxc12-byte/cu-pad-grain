@@ -90,12 +90,13 @@
     <h2 id="p4-title" tabindex="-1">4. GPU 학습</h2>
     <p class="wiz-lead">훈련 데이터로 경계 모델을 학습한 뒤, 검증 데이터로 현재 방식과 점수를 비교합니다.</p>
     <ul class="wiz-checks" id="checks"></ul>
-    <details class="wiz-settings"><summary>학습 설정 (보통은 그대로 두세요)</summary>
+    <details class="wiz-settings" open><summary>시작 가중치와 학습 설정</summary>
       <div class="train-params">
         <div><label for="w-epochs">학습 반복 횟수 (epoch)</label><input id="w-epochs" type="number" value="12" min="1" max="1000" step="1" required></div>
-        <div><label for="w-model">경계 모델</label><select id="w-model"><option value="ds-unet">DS U-Net · 전이학습 (권장)</option><option value="local-unet">U-Net · 처음부터 학습</option></select></div>
+        <div><label for="w-model">학습 시작 가중치</label><select id="w-model"><option value="ds-unet">기존 DS U-Net · 기본 전이학습</option><option value="local-unet">U-Net · 처음부터 학습</option></select></div>
       </div>
     </details>
+    <p id="checkpoint-status" class="wiz-note" role="status"></p>
     <button type="button" class="train-primary" id="start">GPU 학습 시작</button>
     <p class="wiz-why wiz-why--left" id="start-why"></p>
     <div id="progress-box" class="wiz-progress" hidden>
@@ -111,8 +112,8 @@
     <h2 id="p5-title" tabindex="-1">5. 결과 확인</h2>
     <p id="verdict" class="wiz-verdict"></p>
     <table class="wiz-table" id="result-table">
-      <caption>검증 데이터 점수 · 1에 가까울수록 좋습니다. 최종 grain 경계(S5 Watershed 이후)를 정답과 2 px 안에서 비교합니다.</caption>
-      <thead><tr><th scope="col">방법</th><th scope="col">경계 F1</th><th scope="col">놓치지 않은 비율<small>재현율</small></th><th scope="col">맞게 그린 비율<small>정밀도</small></th><th scope="col">약한 경계 검출</th></tr></thead>
+      <caption>검증 Die의 학습 전후 결과 · 개수·직경 오차는 작을수록, F1과 재현율은 클수록 좋습니다.</caption>
+      <thead><tr><th scope="col">방법</th><th scope="col">결정립 개수 오차</th><th scope="col">중앙 직경 오차</th><th scope="col">결정립 F1<small>IoU ≥ 0.50</small></th><th scope="col">경계 F1<small>2픽셀 허용</small></th><th scope="col">약한 경계 재현율</th></tr></thead>
       <tbody id="result-rows"></tbody>
     </table>
     <figure id="result-figure" class="wiz-figure" hidden>
@@ -139,7 +140,7 @@
       <div id="zip-fields"><label for="zips">훈련 자료 선택</label><input id="zips" type="file" accept=".zip" multiple><small>데이터셋 ZIP 또는 샘플 ZIP을 고르세요. 훈련용은 학습에, 검증용은 점수 계산에 씁니다.</small></div>
       <div id="manifest-fields" hidden><label for="dataset">데이터셋 JSON 전체 경로</label><input id="dataset" type="text" placeholder="D:\Cu\dataset.json" spellcheck="false"></div>
       <p id="example-note" hidden>기존 합성 데이터셋에서 훈련·검증용으로 나눈 이미지를 사용합니다.</p>
-      <div class="train-params"><div><label for="epochs">학습 반복 횟수 (epoch)</label><input id="epochs" type="number" value="12" min="1" max="1000" step="1" required></div><div><label for="architecture">경계 모델</label><select id="architecture"><option value="ds-unet">DS U-Net · 전이학습</option><option value="local-unet">U-Net · 처음부터 학습</option></select></div></div>
+      <div class="train-params"><div><label for="epochs">학습 반복 횟수 (epoch)</label><input id="epochs" type="number" value="12" min="1" max="1000" step="1" required></div><div><label for="architecture">학습 시작 가중치</label><select id="architecture"><option value="ds-unet">기존 DS U-Net · 기본 전이학습</option><option value="local-unet">U-Net · 처음부터 학습</option></select></div></div>
       <button class="ui-btn" id="start-advanced" disabled>이 자료로 GPU 학습 시작</button>
       <p id="advanced-error" class="wiz-error" role="alert" hidden></p>
     </form>
