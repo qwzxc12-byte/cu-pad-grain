@@ -223,9 +223,13 @@ ROI·결과 단계의 세션 보기와 결과 응답에는 `edge_sensitivity`가
 `ds_unet_initial`은 시드 20261201로 초기화한 미학습 모델을 사용한다. `ds_unet_adapted`는 배포한 `DS.pt`와 `best-head.pt`를 사용한다.
 `ds_checkpoint`는 실행 파일 옆 `cu-ds-model/checkpoints`의 전체 GrainBoundaryDS 또는 ConvNeXt-T U-Net 가중치를 읽는다. `checkpoint_files`는 실행 시 발견한 이름 목록이다. CASE별 선택은 `checkpoints`와 `weak_profiles`에서 확인한다. 설정 요청에는 `checkpoint`(파일 이름)와 `weak_profile`(불리언)을 보낸다. 파일을 직접 고른 경우 `POST /api/settings/edge-sensitivity/file`에 .pt 바이트를 보내며, 파일 이름과 JSON 설정은 각각 X-File-Name과 X-Boundary-Plan 머리말에서 퍼센트 디코딩한다. 응답의 checkpoint_files에는 로컬에 등록한 가중치도 포함된다. 파일 내용의 SHA-256이 분석 캐시 키에 포함된다. 민감도 40은 파일의 threshold, starting_threshold, 0.65 순서로 기준 문턱을 정한다.
 세 방법은 로컬 Python 환경에서 대비 보정 영상의 경계 점수를 구하고, ROI 안에서 문턱을 넘거나 같은 화소를 가는 선으로 만들어 Watershed에 전달한다. 경계 점수는 영상을 90°씩 4번 돌린 것과 좌우로 뒤집은 것을 합친 8가지 입력의 평균이다. ROI 점수의 95번째 백분위수를 P95라 할 때 문턱에 min(1, max(0.2, 0.8 × P95) / 0.65)를 곱한다. 점수가 약한 영상에서만 문턱이 내려간다.
-`r3_ds_pair`는 R3 DS 전체 개발셋 가중치 또는 여기에서 이어 학습한 회사 DS 후보를 사용한다. 기본 대비 보정과 영역 쌍 병합 문턱 0.4를 고정하고, 병합기의 결정립 번호 지도를 측정 단계에 직접 전달한다.
+`r3_ds_pair`는 R3 DS 전체 개발셋 가중치 또는 여기에서 이어 학습한 회사 DS 후보를 사용한다. 기본 대비 보정과 영역 쌍 병합 문턱 0.4를 고정하고, 병합기의 결정립 번호 지도를 측정 단계에 직접 전달한다. 중간 미리보기가 없으면 이미지별 `process`는 null이다. 최종 분석 방법과 가중치는 보고서의 `case_settings`에서 확인한다.
 
-`GET /api/learning/checkpoints`는 학습에 선택할 수 있는 파일 키를 `{"files":[...]}`로 반환한다. `POST /api/learning/start` 요청의 JSON 헤더에 `"model":"ds-unet"`과 `"checkpoint":"r3-ds384.pt"`처럼 파일 키를 보낸다. 학습 상태와 완료 결과는 `GET /api/learning/status`에서 얻는다. 회사 전이학습의 완료 결과에는 시작 가중치 SHA-256, 검증에서 고른 epoch, 학습 전후 개수·중앙 ECD 오차와 결정립 F1이 포함된다. 최종 평가 Die는 배포 CMD의 `compare` 명령에서 별도로 채점한다.
+`POST /api/learning/diagnostics`는 해당 세션의 로컬 실행 환경을 비동기로 검사한다. 본문 `{}`는 기존 결과를 재사용하며 `{"refresh":true}`는 재진단을 요청한다. 실행 중인 진단이 있으면 그 상태만 돌려준다. `GET /api/learning/diagnostics`는 검사 없이 상태만 읽는다. `state`는 `idle`, `checking`, `ready`, `error` 중 하나다. 완료 결과의 `checks` 배열은 각 항목의 `name`, `ok`, `detail`을 제공한다. Python 실행 자체가 실패한 경우에는 `message`로 이유를 알린다. 실제 합성 영상 추론은 명령줄 `train check`에서 수행한다.
+
+`GET /api/learning/checkpoints`는 학습에 선택할 수 있는 파일 키를 `{"files":[...]}`로 반환한다. `POST /api/learning/start` 요청의 JSON 헤더에 `"model":"ds-unet"`과 `"checkpoint":"r3-ds384.pt"`처럼 파일 키를 보낸다. 학습 상태와 완료 결과는 `GET /api/learning/status`에서 얻는다. 회사 전이학습의 완료 결과에는 시작 가중치 SHA-256, 검증에서 고른 epoch, 학습 전후 개수·중앙 ECD 오차와 결정립 F1이 포함된다. 최종 평가 Die는 0.4.31부터 최종 평가 화면 또는 배포 CMD의 `compare` 명령으로 별도 채점한다.
+
+0.4.30부터 R3 DS 호환 모델은 `result.validation.postprocessing = "r3_ds_pair"`를 반환한다. `pair_threshold`는 고정 병합 정지값이고 `threshold`와 `before_threshold`는 null이다. `methods`는 `before`와 `trained`를 제공한다. `result.validation_history` 각 항목의 주 점수는 R3이며 중첩된 `s5`는 비교용이다. `validation.epoch_comparison`에 `r3_best_epoch`, `s5_best_epoch`, 동일한 R3 기준의 두 오차와 차이, `s5_best_is_r3_optimal`이 담긴다. 비교할 수 없는 값은 null이다. 기존 S5 모델은 `runner-default-S5`와 경계 임계값을 유지한다.
 민감도 0, 40, 100의 점수 문턱은 미학습 모델에서 각각 1, 0.5, 0이고, 합성 데이터 학습 모델에서는 1, 0.65, 0이다. 중간 값은 구간마다 선형 보간한다.
 `default`는 초기 민감도이고 `cases`에는 분석 대상이 있는 CASE의 현재 값이 들어간다(예: `{"case1":75,"case2":40}`).
 분석 중인 결과 응답은 `ready: false`와 제목·진행 수를 준다. 분석이 끝나면 아래 결과를 함께 준다.
@@ -459,3 +463,31 @@ POST는 같은 좌표와 길이 접두어를 쓰며 헤더에 `revision`, `die`,
 ```
 
 CLI는 명령 형식과 좌표를 검사한다. 웹 UI에서 **교정안 불러오기**를 누르면 영상, 분석 설정, 범위, 작업 픽셀의 SHA-256을 대조하고 동작을 순서대로 미리 적용한다. 분할이 성립하지 않거나 합칠 두 grain이 이웃하지 않으면 동작 번호를 표시하고 기존 라벨을 보존한다. 미리보기 체크로 전후를 비교한 뒤 **반영** 또는 **버리기**를 고른다. 반영한 묶음은 한 번에 실행 취소할 수 있다. 검토 완료 후 저장한 ZIP에는 `label_origin`이 기록된다. 에이전트 교정안을 반영한 샘플은 학습 또는 조정에 사용하고, 최종 평가에는 독립적으로 검토한 샘플을 사용한다.
+
+## 크기별 검출과 학습 이력 (0.4.32)
+
+`GET /api/learning/status` 완료 결과의 `validation_history`는 각 epoch의 `size_recall`에 검증 D10·D90(nm), `small`, `middle`, `large`의 검수 수·검출 수·재현율, `merge_excess_rate` 및 `split_excess_rate`를 보관한다. 분모가 없는 구간의 재현율과 측정이 불완전한 epoch의 `selection_loss`는 null이다. 초과 비율은 검수 개수로 나눈 수다. 검수 100개당 초과 수로 표시하려면 100을 곱한다. `pair_refinement`가 `r3-multiscale-links/v1`이면 v2 체크포인트에 1·3·6·12화소의 경계 모델과 시작 디코더가 포함된다. R3에서만 보정을 사용한다. 기존 v1은 종전과 같이 실행한다.
+
+최종 평가 `totals`와 `per_die`에는 `merge_excess`, `split_excess`, 두 초과 비율, `merged_rate`(과병합/예측), `over_split_rate`(과분할/검수)가 추가된다. 체크포인트별 `pair_refinement`는 실제 적용한 보정을 기록한다. 기존 보고서를 읽을 때는 새 필드가 없을 수 있다.
+
+## 최종 평가 API (0.4.31)
+
+`POST /api/evaluation/start`는 4바이트 little-endian 헤더 길이, UTF-8 JSON 헤더, 그 뒤에 순서대로 ZIP과 직접 선택한 가중치 파일을 붙인 본문을 받는다. 헤더 한도는 64 KiB이고 전체 요청은 1 GiB 이하다. 이 세션의 토큰을 사용한다. 서버는 입력을 임시 폴더에 복사하고 비동기로 로컬 평가를 실행한다. 분석 설정은 변경하지 않는다.
+
+| 항목 | 의미 |
+|---|---|
+| `mode` | `pair`는 R3 DS 영역 쌍 병합, `s5`는 모델별 경계 문턱과 S5 |
+| `source`, `sizes` | `dataset`은 통합 ZIP 하나, `samples`는 개별 샘플 ZIP 최대 500개. 크기 배열의 순서대로 바이트를 읽는다. |
+| `before`, `after` | 각각 `{"kind":"catalog","key":"r3-ds384.pt"}`, `{"kind":"training","id":"완료한 학습 실행 ID"}`, `{"kind":"file","name":"candidate.pt","size":123}` 중 하나. 직접 선택한 가중치만 기준·후보 순으로 ZIP 뒤에 넣는다. |
+
+동시 GPU 작업은 409로 거절한다. 응답의 `id`로 완료 결과를 식별한다. 분할·가중치·채점 오류는 작업 상태가 `failed`가 되고 로그 끝에 사유가 남는다.
+
+- `GET /api/evaluation/status`는 현재 세션의 최근 작업 상태 `idle|running|failed|done`과 시작한 경우 `id`, `log`를 반환한다. 성공한 경우에만 `dir`, `result`를 포함한다. 학습 상태는 `GET /api/learning/status`에서 따로 확인한다.
+- `GET /api/evaluation/preview?id=ID&index=1&view=contours`는 1부터 시작하는 영상 번호의 경계 비교 PNG를 반환한다. `view=errors`는 오류 위치 PNG다.
+- `GET /api/evaluation/report?id=ID`는 오프라인 HTML, JSON, CSV, 영상이 포함된 ZIP을 반환한다. `GET /api/evaluation/model?id=ID&side=before`와 `side=after`는 해당 평가의 기준·후보 가중치 사본이다. 현재 완료한 작업 ID만 허용한다.
+- `result`는 `comparison.json`과 같다. `die_macro`, `paired_ecd`와 `delta`는 Die별 동일 비중, `totals`는 결정립 합계, `distribution`과 `size_bands`는 결정립별 직경 통계다. `per_die`와 `per_sample`은 쌍별 결과다. `decision.trend`는 수치 방향, `decision.status`는 `review` 또는 `hold`, `warnings`는 판단 근거다. 누락값은 null이다. 모델을 등록하거나 적용하는 API 호출은 발생하지 않는다.
+
+
+학습 시작 요청의 선택 항목 `public_cu`는 기본적으로 false다. `GET /api/learning/status`에서 `public_cu`가 true일 때 전이학습에 사용할 수 있다. true로 선택하면 실행 파일 옆의 공개 경계 자료를 검사한 뒤 훈련에만 쓴다. 재학습 가능한 파일 경로를 이 필드에 넣을 수 없다. 완료 결과의 `existing_dataset.draws_per_epoch`는 회차당 실제로 추가한 패치 수다.
+
+최종 평가의 `boundary_goal`은 기존 2화소 경계 F1과 검수 경계가 있는 시야의 2화소 경계 F1이 모두 반올림 전 0.90을 넘는지 검사한다. `label_coverage`는 D10 아래 라벨의 전체 포함·일부 제외 및 유효 면적 구간별 재현율이다. `inference_routes`와 영상별 `inference`에 보정과 시작 디코더 사용 여부를 기록한다. `per_sample[].weak_preview`가 true인 경우에만 기존 미리보기 요청에서 `view=weak`를 사용할 수 있다. 빈 약경계 라벨은 재현율 null로 처리한다.

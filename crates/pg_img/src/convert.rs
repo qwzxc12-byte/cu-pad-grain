@@ -123,7 +123,10 @@ pub fn f32_to_gray8(img: &GrayF32) -> Result<Gray8, OpError> {
     check(img)?;
     let mut out = alloc(img.w, img.h, 0u8)?;
     for (o, &v) in out.data.iter_mut().zip(&img.data) {
-        *o = v.round() as u8;
+        // Windows GNU의 roundf는 0.5 바로 아래의 f32를 1로 올릴 수 있다.
+        // 유효 범위에서는 f64로 확장한 뒤 0.5를 더해야 경계 직전 값이 보존된다.
+        // u8 변환이 소수부를 버리고, 음수와 범위 초과 값은 끝값으로 자른다.
+        *o = (f64::from(v) + 0.5) as u8;
     }
     Ok(out)
 }
@@ -445,13 +448,12 @@ mod tests {
                 .data,
             vec![0]
         );
-        // 0.5 바로 아래 값은 내려간다(0.5를 더해 내리는 방식이면 1이 되는 값).
-        assert_eq!(
-            f32_to_gray8(&GrayF32::from_vec(1, 1, vec![0.499_999_97]).unwrap())
-                .unwrap()
-                .data,
-            vec![0]
-        );
+        // 0.5의 직전 값(0.499_999_97)부터 254.5까지 모든 반올림 경계를 검사한다.
+        for low in 0..255u8 {
+            let half = f32::from(low) + 0.5;
+            let ramp = GrayF32::from_vec(3, 1, vec![half.next_down(), half, half.next_up()]).unwrap();
+            assert_eq!(f32_to_gray8(&ramp).unwrap().data, vec![low, low + 1, low + 1]);
+        }
         let empty: Gray8 = Image::new(0, 1);
         assert_eq!(gray8_to_f32(&empty), Err(OpError::Empty));
         let empty: GrayF32 = Image::new(1, 0);

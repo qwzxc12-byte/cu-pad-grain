@@ -52,13 +52,12 @@ fn write_labels(path: &Path, labels: &Labels) -> Result<()> {
     Ok(())
 }
 
-fn synthetic(root: &Path) -> Result<()> {
+fn synthetic(root: &Path, groups: &[(&str, u64, usize)]) -> Result<()> {
     fs::create_dir(root)?;
     let mut manifest = Vec::new();
     let presets = [Preset::Clean, Preset::Normal, Preset::Degraded];
     let looks = [Look::Equiaxed, Look::Nanotwin, Look::Columnar];
-    for (split, first_seed, count) in [("train", 4100, 48), ("tune", 5100, 12), ("test", 6100, 18)]
-    {
+    for &(split, first_seed, count) in groups {
         for i in 0..count {
             let seed = first_seed + i as u64;
             let id = format!("synthetic-{seed}");
@@ -322,7 +321,17 @@ fn analyze_sample(
 fn run() -> Result<()> {
     let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     match args.as_slice() {
-        [cmd, root] if cmd == Path::new("synthetic") => synthetic(root),
+        [cmd, root] if cmd == Path::new("synthetic") => {
+            synthetic(root, &[("train", 4100, 48), ("tune", 5100, 12), ("test", 6100, 18)])
+        }
+        [cmd, root, seed, count] if cmd == Path::new("synthetic-test") => {
+            let first = seed.to_str().ok_or("invalid seed")?.parse::<u64>()?;
+            let count = count.to_str().ok_or("invalid count")?.parse::<usize>()?;
+            if !(1..=500).contains(&count) || first.checked_add(count as u64 - 1).is_none() {
+                return Err("expected 1 to 500 samples in a valid seed range".into());
+            }
+            synthetic(root, &[("test", first, count)])
+        }
         [cmd, source, dest] if cmd == Path::new("prepare") => analyze_sample(source, dest, "prepare", None, None),
         [cmd, source, dest, method] if cmd == Path::new("score") && method == Path::new("truth") => {
             analyze_sample(source, dest, "truth", None, None)
@@ -334,7 +343,7 @@ fn run() -> Result<()> {
             analyze_sample(source, dest, "mask", Some(value), Some(settings_file))
         }
         _ => Err(
-            "grain_nn synthetic OUTPUT | prepare SAMPLE OUTPUT | score SAMPLE OUTPUT METHOD [VALUE] | score SAMPLE OUTPUT mask MASK SETTINGS_JSON"
+            "grain_nn synthetic OUTPUT | synthetic-test OUTPUT SEED COUNT | prepare SAMPLE OUTPUT | score SAMPLE OUTPUT METHOD [VALUE] | score SAMPLE OUTPUT mask MASK SETTINGS_JSON"
                 .into(),
         ),
     }

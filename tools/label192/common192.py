@@ -22,6 +22,7 @@ from skimage.morphology import skeletonize
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tools"))
+from grain_splits import check_label_splits, history, label_role
 
 
 def _workspace():
@@ -157,12 +158,19 @@ def load_model(name):
     if name == "ds-head":
         model, threshold = starting_model(WEIGHTS / "DS.pt", WEIGHTS / "best-head.pt")
     else:
-        architecture = str(torch.load(name, weights_only=True, map_location="cpu").get("architecture"))
+        import hashlib
+        with Path(name).open("rb") as f:
+            digest = hashlib.file_digest(f, "sha256").hexdigest()
+        state = torch.load(name, weights_only=True, map_location="cpu")
+        architecture = str(state.get("architecture"))
+        previous = history(digest, state.get("split_lineage"), state.get("starting_checkpoint_sha256"))
+        del state
         if architecture.startswith("arch192:"):
             from arch192 import load
             model, threshold = load(Path(name))
         else:
             model, threshold = trained_model(Path(name), "cuda")
+        model.split_lineage = previous
     return model.eval(), threshold
 
 
@@ -181,6 +189,8 @@ def s4_mask(scores, roi, threshold, product):
 
 def evaluate(model, threshold, split, *, product=False, watershed=False, out=None):
     """Field-level inference, scored only inside labeled tiles. Macro F1 averages papers (DOIs)."""
+    role = label_role(split.split("+")[0])
+    check_label_splits(ROOT, [(role, split)], getattr(model, "split_lineage", None))
     per_field, by_doi_s4, by_doi_s5 = [], collections.defaultdict(list), collections.defaultdict(list)
     total4 = np.zeros(8, np.int64)
     total5 = np.zeros(8, np.int64)

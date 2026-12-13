@@ -16,6 +16,7 @@ import { h, clear } from "./lib/dom.js";
 import { icon } from "./lib/icons.js";
 import { createApi, readToken, readVersion, PATHS, errorText } from "./lib/api.js";
 import { createStore, STEPS } from "./lib/store.js";
+import { mountDiagnostics } from "./lib/diagnostics.js";
 import { stepIndicator } from "./lib/steps.js";
 import { progressBar } from "./lib/progress.js";
 import { toast } from "./lib/toast.js";
@@ -42,6 +43,7 @@ const els = {
 const token = readToken();
 const api = createApi({ token, onOffline: () => showOffline() });
 const store = createStore(api);
+mountDiagnostics(api);
 
 // ── 머리 ──
 setVersion(readVersion());

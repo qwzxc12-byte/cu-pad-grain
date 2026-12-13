@@ -473,6 +473,28 @@ impl App {
         match req.path.as_str() {
             "/api/view" => Ok(ok_json(self.view())),
             "/api/learning/status" => self.training.status().map(ok_json),
+            "/api/evaluation/status" => self.training.evaluation_status().map(ok_json),
+            "/api/evaluation/report" => Ok(Response::bytes("application/zip",
+                self.training.evaluation_file(req.query_get("id"), "report", None)?)
+                .with_header("Content-Disposition","attachment; filename=\"cu-grain-evaluation.zip\"")),
+            "/api/evaluation/preview" => {
+                let kind = match req.query_get("view") {
+                    Some("errors") => "errors",
+                    Some("weak") => "weak",
+                    Some("contours") => "overlays",
+                    _ => return Err(bad("경계 또는 오류 위치를 선택하세요.")),
+                };
+                Ok(Response::bytes("image/png",
+                    self.training.evaluation_file(req.query_get("id"), kind, req.query_get("index"))?))
+            }
+            "/api/evaluation/model" => {
+                let side = req.query_get("side").filter(|s| matches!(*s, "before" | "after"))
+                    .ok_or_else(|| bad("기준 또는 후보 가중치를 선택하세요."))?;
+                Ok(Response::bytes("application/octet-stream",
+                    self.training.evaluation_file(req.query_get("id"), side, None)?)
+                    .with_header("Content-Disposition","attachment; filename=\"comparison-model.pt\""))
+            }
+            "/api/learning/diagnostics" => Ok(ok_json(self.training.diagnostic_status())),
             "/api/learning/checkpoints" => Ok(ok_json(Obj::new()
                 .put("files", crate::gpu_training::checkpoint_files()).build())),
             "/api/learning/model" => Ok(Response::bytes("application/octet-stream",self.training.checkpoint(req.query_get("id"))?)
@@ -533,7 +555,16 @@ impl App {
                 *self.original.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::sync::Arc::new(image));
                 return Ok(descriptor);
             }
+            "/api/learning/diagnostics" => {
+                let body = body_json(req)?;
+                let refresh = match body.get("refresh") {
+                    Some(value) => value.as_bool().ok_or_else(|| bad("refresh는 불리언이어야 합니다."))?,
+                    None => false,
+                };
+                return self.training.start_diagnostic(refresh);
+            }
             "/api/learning/start" => return self.training.start(&req.body),
+            "/api/evaluation/start" => return self.training.start_evaluation(&req.body),
             "/api/upload" => return self.upload(req),
             "/api/example" => return self.example(),
             "/api/roi/tune" => return self.tune_start(),

@@ -138,7 +138,15 @@ button, input, select, textarea { font: inherit; color: inherit; }
 }
 .app-title { font-size: 1.0625rem; margin: 0; font-weight: 600; letter-spacing: -0.01em; }
 .app-version { color: var(--ink-faint); font-size: 0.75rem; }
-.app-head-tools { display: flex; gap: 2px; margin-left: auto; }
+.app-head-tools { display: flex; gap: 2px; margin-left: auto; flex-wrap: wrap; }
+.ui-btn.ai-diagnostics { background: var(--muted-bg); color: var(--ink); }
+.ui-btn.ai-diagnostics[data-state="ready"] { background: var(--ok-bg); color: var(--ok-ink); }
+.ui-btn.ai-diagnostics[data-state="error"] { background: var(--warn-bg); color: var(--warn-ink); }
+.ai-summary, .ai-checks dd { overflow-wrap: anywhere; word-break: keep-all; }
+.ai-checks dt { font-weight: 600; margin-top: 12px; }
+.ai-checks dt.is-ok { color: var(--ok-ink); }
+.ai-checks dt.is-error { color: var(--err-ink); }
+.ai-checks dd { margin: 3px 0 0; color: var(--ink-soft); font-size: var(--fs-small); }
 
 .app-steps { background: var(--paper); border-bottom: 1px solid var(--line); }
 .app-banner {

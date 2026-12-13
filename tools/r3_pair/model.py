@@ -124,7 +124,7 @@ def merge_sequence(graph, model, stop):
     return merges
 
 
-def segment(prob, image, roi):
+def segment(prob, image, roi, *, links=None, contrast=None, trace=None):
     """Grain ids of the R3 Phase 6 candidate for one whole field: uint32, 0 outside the ROI.
 
     prob: the R3 DS U-Net boundary probability of the whole field (grain_annotation.r3_scores on the S3 contrast),
@@ -142,9 +142,15 @@ def segment(prob, image, roi):
         raise ValueError("image must be the original 8-bit input image")
     if not np.isfinite(prob).all() or prob.min() < 0 or prob.max() > 1:
         raise ValueError("prob must be a finite probability map in [0, 1]")
+    if trace is not None:
+        trace["route"] = "standard"
     if not roi.any():
         return np.zeros(prob.shape, np.uint32)
     regions = watershed_regions(prob, roi, model["h"], model["sigma"])
     graph = RegionGraph(regions, field_context(image, roi, prob, run_lines(prob, regions)))
     merge_sequence(graph, model, stop=model["pair_threshold"])
-    return graph.current_labels()
+    labels = graph.current_labels()
+    if links is not None:
+        from grain_links import refine
+        return refine(links, labels, image, contrast=contrast, trace=trace)
+    return labels

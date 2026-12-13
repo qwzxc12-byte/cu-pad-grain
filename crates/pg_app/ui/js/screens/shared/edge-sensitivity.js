@@ -21,7 +21,7 @@ export function saveBoundaryPlan(api, draft) {
     });
 }
 
-function checkpointLabel(id) {
+export function checkpointLabel(id) {
     if (id === "r3-ds384.pt") return "R3 DS 384 · 배포 기준";
     if (id === "r3-convnext384.pt") return "R3 ConvNeXt 384 · 비교용";
     const imported = /^local\/([0-9a-f]{64})--(.+)$/u.exec(id);

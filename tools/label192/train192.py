@@ -8,7 +8,7 @@ import numpy as np
 import torch
 from scipy import ndimage
 
-from common192 import ROOT, THRESHOLD, evaluate, final_role, gray, load_model, read_json, split_tiles, tile_labels, write_json
+from common192 import ROOT, THRESHOLD, check_label_splits, evaluate, final_role, gray, load_model, read_json, split_tiles, tile_labels, write_json
 from grain_finetune_s4 import TUNABLE, objective
 
 SIZE = 192
@@ -88,8 +88,12 @@ def main():
     parser.add_argument("--batch", type=int, default=4)
     parser.add_argument("--seed", type=int, default=20261204)
     args = parser.parse_args()
+    roles = [("tune", args.tune_split)]
+    if args.data in ("real", "both"):
+        roles.append(("train", args.train_split))
+    from grain_splits import merge
+    assigned = check_label_splits(ROOT, roles)
     out = ROOT / "runs" / args.name
-    out.mkdir(parents=True, exist_ok=False)
     torch.manual_seed(args.seed)
     torch.backends.cudnn.benchmark = False
     torch.backends.cudnn.deterministic = True
@@ -106,6 +110,8 @@ def main():
         model = build(args.arch).cuda()
     else:
         model, _ = load_model(args.start)
+    model.split_lineage = merge(getattr(model, "split_lineage", {}), assigned)
+    out.mkdir(parents=True, exist_ok=False)
     model.eval().requires_grad_(False)
     if args.arch == "ds":
         for name in DS_TRAINABLE[args.trainable]:
@@ -173,7 +179,7 @@ def main():
             pending = out / "best.pending"
             torch.save(dict(architecture=architecture, state_dict=model.state_dict(), threshold=THRESHOLD,
                             epochs=epoch, seed=args.seed, start=args.start, data=args.data,
-                            trainable=args.trainable), pending)
+                            split_lineage=model.split_lineage, trainable=args.trainable), pending)
             pending.replace(out / "best.pt")
         else:
             stale += 1

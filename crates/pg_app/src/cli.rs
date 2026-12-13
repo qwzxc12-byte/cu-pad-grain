@@ -41,7 +41,7 @@ pub fn help_text() -> String {
         "cu-pad-grain {} — FIB 채널링 콘트라스트 Cu pad grain size 분석기
 
 쓰는 법: cu-pad-grain.exe [옵션]
-  cu-pad-grain.exe train check     로컬 Python, CUDA GPU, 전처리 EXE와 DS 가중치를 확인합니다.
+  cu-pad-grain.exe train check     로컬 Python·CUDA·전처리와 합성 영상의 R3 병합 및 기본 DS 추론을 확인합니다.
   cu-pad-grain.exe train run DATASET [--epochs N] [--batch N] [--checkpoint MODEL.pt] [--existing-dataset ZIP]
                                    데이터셋 ZIP 또는 manifest.json으로 재학습합니다.
                                    --checkpoint는 전체 DS / ConvNeXt .pt 경로 또는 목록의 파일명입니다.

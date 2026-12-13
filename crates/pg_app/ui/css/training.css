@@ -1,13 +1,24 @@
 .train-page { margin:0; background:#f3f5f7; color:var(--ink); font-family:inherit; }
 .train-page > header { background:#202224; color:white; }
 .train-page > header div, .train-page > main { max-width:1000px; margin:auto; padding:16px 24px; }
-.train-page > header div { display:flex; justify-content:space-between; align-items:center; }
+.train-page > header div { display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; }
+.train-page .ai-diagnostics { margin-left:auto; }
 .train-page > header a { color:white; }
 .train-page main { padding-top:34px; padding-bottom:64px; }
 .train-page h1 { font-size:clamp(26px,4vw,34px); margin:0; }
 .train-page h3 { font-size:16px; margin:22px 0 8px; }
 .train-page .intro { color:var(--ink-soft); margin:6px 0 22px; }
 .train-page [hidden] { display:none !important; }
+.split-manager { margin:16px 0 22px; padding:0 0 14px; border-bottom:1px solid var(--line-strong); overflow-wrap:anywhere; }
+.split-manager h2 { font-size:18px; margin:0; }
+.split-manager p { margin:6px 0; }
+.split-manager .wiz-actions { margin:10px 0; }
+.split-manager summary { cursor:pointer; font-weight:600; padding:9px 0; }
+.split-manager #test-panel { margin-top:10px; border-top:1px solid var(--line); }
+.split-manager #split-error, #ecd-note.incomplete { color:var(--err-ink); background:var(--err-bg); padding:10px; }
+.measurement-scroll { max-width:100%; overflow-x:auto; }
+.measurement-scroll .wiz-table { min-width:750px; }
+.wiz-list button { flex-shrink:0; }
 
 .wiz-steps { list-style:none; display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:8px; padding:0; margin:0 0 10px; }
 .wiz-steps button { width:100%; min-height:62px; display:grid; grid-template-columns:auto 1fr; column-gap:10px; align-items:center;
@@ -68,6 +79,10 @@
 .wiz-checks li.is-info { color:var(--ink-soft); }
 .wiz-checks li.is-info::before { content:"·"; color:var(--ink-soft); }
 .wiz-settings { margin:0 0 16px; }
+.train-public { margin:12px 0 16px; }
+.train-public label { display:flex; gap:9px; align-items:baseline; cursor:pointer; font-weight:600; line-height:1.55; }
+.train-public input { flex:none; margin:0; width:17px; height:17px; transform:translateY(3px); }
+.train-public .wiz-note { margin:3px 0 0 26px; }
 .wiz-settings summary, .wiz-progress summary, .wiz-more summary { cursor:pointer; }
 .train-params { display:flex; align-items:flex-end; gap:22px; margin:6px 0 4px; flex-wrap:wrap; }
 .train-page label { display:block; font-size:14px; font-weight:600; margin:12px 0 6px; }
@@ -80,13 +95,24 @@
 .wiz-error { color:var(--err-ink); font-weight:600; }
 
 .wiz-verdict { font-size:18px; font-weight:650; line-height:1.5; margin:4px 0 12px; }
+.table-hint { display:none; }
 .wiz-table { width:100%; border-collapse:collapse; margin:8px 0 16px; font-variant-numeric:tabular-nums; }
 .wiz-table caption { text-align:left; color:var(--ink-soft); font-size:14px; padding-bottom:8px; }
 .wiz-table th, .wiz-table td { padding:9px 10px; border-bottom:1px solid var(--line); text-align:right; }
 .wiz-table th:first-child { text-align:left; }
 .wiz-table thead th { font-size:14px; vertical-align:bottom; }
-.wiz-table thead small { display:block; font-weight:400; color:var(--ink-soft); }
+.wiz-table thead small, #size-rows small { display:block; font-weight:400; color:var(--ink-soft); }
 .wiz-table tr.is-trained { background:#eef5fd; font-weight:700; }
+#validation-sizes h3 { font-size:17px; margin:18px 0 6px; }
+#validation-sizes p { margin:8px 0; }
+#validation-sizes .wiz-table td { white-space:nowrap; }
+#epoch-list { margin-bottom:16px; border-block:1px solid var(--line); }
+#epoch-list summary { padding:12px 2px; font-weight:650; cursor:pointer; }
+#epoch-list summary:focus-visible { outline:2px solid #145ca8; outline-offset:2px; }
+.epoch-scroll { max-height:360px; }
+.epoch-scroll .wiz-table { min-width:1100px; }
+.epoch-scroll th { white-space:nowrap; }
+.epoch-scroll thead th { position:sticky; top:0; background:#fff; }
 .wiz-figure { margin:0 0 12px; }
 .wiz-captions { display:grid; font-size:13px; font-weight:650; margin-bottom:4px; }
 .wiz-figure img { display:block; width:100%; image-rendering:pixelated; border-radius:6px; background:#111; }
@@ -115,6 +141,7 @@
   .wiz-steps .wiz-num { grid-row:auto; }
   .wiz-steps .wiz-name { font-size:12px; }
   .wiz-steps small { display:none; }
+  .table-hint { display:block; margin-top:4px; }
   .wiz-choices { grid-template-columns:1fr; }
 }
 

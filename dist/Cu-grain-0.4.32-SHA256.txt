@@ -1,0 +1,6 @@
+180417fcd72ee30a063ac697a3cc26adea8fa34bc7975f04b39dd7aa6bea564c  Cu-grain-public-boundaries-0.4.32.zip
+3fe64ade3479ca33424fa4d65bf9d3d323520eec0cd3d96ef755bc6f93450e32  Cu-grain-training-0.4.32.cmd
+592001889dd8bd68117ddc6a59118c24246cfc664832a5ba24e6d4bbbd13265e  Cu-grain-training-0.4.32.zip
+cc2e71d21d353b071fea21ed99dfffc7b1dbdb9b6a64a05bae1e21ae72805a74  Cu-grain-verification-0.4.32.zip
+cb88c733cc04082ba0981420ae74eec338a7f3cf376912d25b9e259533614f66  cu-grain-preprocess-0.4.32.exe
+001b8b0ceeab9253bf4f740f1c92735338eccbe57d1f965250489f47e943ffb5  cu-pad-grain-0.4.32.exe

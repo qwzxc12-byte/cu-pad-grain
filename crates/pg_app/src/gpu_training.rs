@@ -12,6 +12,8 @@ use pg_session::{EdgeMethod, SessionError, SessionResult};
 use pg_session::session::{BoundaryCheckpoint, CheckpointDetector};
 
 const WORKER: &str = include_str!("../../../tools/grain_nn.py");
+mod diagnostics;
+mod evaluation;
 
 fn io_error(e: std::io::Error) -> SessionError { SessionError::storage(e.to_string()) }
 
@@ -28,6 +30,11 @@ fn sample_dataset(dir: &Path) -> Option<PathBuf> {
     project(dir).map(|p| p.join("target/grain-nn-synthetic-balanced/manifest.json")).filter(|p| p.is_file())
 }
 
+fn public_cu(dir: &Path) -> Option<PathBuf> {
+    let file = dir.join(concat!("Cu-grain-public-boundaries-", env!("CARGO_PKG_VERSION"), ".zip"));
+    file.is_file().then_some(file)
+}
+
 fn python_path(dir: &Path) -> SessionResult<PathBuf> {
     let root = project(dir);
     let python = if let Some(path) = std::env::var_os("CU_GRAIN_PYTHON") {
@@ -42,13 +49,19 @@ fn python_path(dir: &Path) -> SessionResult<PathBuf> {
     Ok(python)
 }
 
-fn runtime(dir: &Path) -> SessionResult<(PathBuf,PathBuf)> {
-    let python = python_path(dir)?;
+fn preprocess_path(dir: &Path) -> PathBuf {
     let root = project(dir);
     let prep = dir.join(concat!("cu-grain-preprocess-",env!("CARGO_PKG_VERSION"),".exe"));
-    let runner = if prep.is_file() { Some(prep) } else {
-        root.map(|p| p.join("target/agent-grain-nn/release/examples/grain_nn.exe")).filter(|p| p.is_file())
-    }.ok_or_else(|| SessionError::not_ready("전처리 실행 파일을 분석기와 같은 폴더에 두세요."))?;
+    if prep.is_file() { return prep; }
+    root.map(|p| p.join("target/agent-grain-nn/release/examples/grain_nn.exe")).filter(|p| p.is_file()).unwrap_or(prep)
+}
+
+fn runtime(dir: &Path) -> SessionResult<(PathBuf,PathBuf)> {
+    let python = python_path(dir)?;
+    let runner = preprocess_path(dir);
+    if !runner.is_file() {
+        return Err(SessionError::not_ready("전처리 실행 파일을 분석기와 같은 폴더에 두세요."));
+    }
     Ok((python,runner))
 }
 
@@ -209,6 +222,9 @@ fn write_modules(dir: &Path) -> SessionResult<()> {
     fs::create_dir_all(dir.join("label192")).map_err(io_error)?;
     for (name,source) in [
         ("grain_nn.py",WORKER),
+        ("grain_links.py", include_str!("../../../tools/grain_links.py")),
+        ("grain_splits.py", include_str!("../../../tools/grain_splits.py")),
+        ("grain_public_splits.json", include_str!("../../../tools/grain_public_splits.json")),
         ("label192/arch192.py",include_str!("../../../tools/label192/arch192.py")),
         ("grain_annotation.py",include_str!("../../../tools/grain_annotation.py")),
         ("grain_s4_candidates.py",include_str!("../../../tools/grain_s4_candidates.py")),
@@ -247,6 +263,7 @@ fn training_command(
     model: Option<&(PathBuf, PathBuf)>,
 ) -> SessionResult<Command> {
     write_modules(output)?;
+    write_pair_modules(output)?;
     let mut cmd = Command::new(python);
     cmd.args(["-E", "-P", "-X", "utf8", "-u"]).arg(output.join("grain_nn.py")).arg("window")
         .arg("--dataset").arg(output.join("inputs.json")).arg("--run").arg(output)
@@ -280,21 +297,7 @@ pub fn training_cli(args: &[OsString]) -> SessionResult<()> {
             }
             Ok(())
         }
-        Some("check") if args.len() == 1 => {
-            let dir = app_dir()?;
-            let (python, runner) = runtime(&dir)?;
-            let (base, head) = weights(&dir)?;
-            let work = Scratch::new()?;
-            write_modules(&work.dir)?;
-            println!("Python {}\n전처리 {}", python.display(), runner.display());
-            let status = Command::new(python).args(["-E", "-P", "-X", "utf8", "-u"])
-                .arg(work.dir.join("grain_annotation.py")).arg("--check").arg("--work").arg(&work.dir)
-                .arg("--base").arg(base).arg("--head").arg(head).status().map_err(io_error)?;
-            if !status.success() {
-                return Err(SessionError::not_ready("CUDA용 PyTorch와 과학 패키지가 설치된 Python 경로(CU_GRAIN_PYTHON), cu-ds-model 폴더를 확인하세요."));
-            }
-            Ok(())
-        }
+        Some("check") if args.len() == 1 => diagnostics::check_cli(),
         Some("run") if args.len() >= 2 => {
             let input = Path::new(&args[1]).canonicalize().map_err(io_error)?;
             let ext = input.extension().and_then(|s| s.to_str()).unwrap_or("");
@@ -487,9 +490,19 @@ pub fn dataset_archive(mut bytes: &[u8]) -> SessionResult<Vec<u8>> {
         bytes = &bytes[4+size..]; index += 1;
     }
     let script = work.dir.join("dataset.py");
+    fs::write(work.dir.join("grain_splits.py"), include_str!("../../../tools/grain_splits.py")).map_err(io_error)?;
     fs::write(&script,include_str!("../../../tools/grain_dataset_zip.py")).map_err(io_error)?;
     run_local(python_path(&app_dir()?)?,&script,&[&work.dir],&work.dir)?;
     fs::read(work.dir.join("dataset.zip")).map_err(io_error)
+}
+
+fn log_tail(path: &Path) -> SessionResult<String> {
+    let mut log = File::open(path).map_err(io_error)?;
+    let end = log.metadata().map_err(io_error)?.len();
+    log.seek(SeekFrom::Start(end.saturating_sub(8192))).map_err(io_error)?;
+    let mut bytes = Vec::new();
+    log.take(8192).read_to_end(&mut bytes).map_err(io_error)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 impl Job {
@@ -505,6 +518,8 @@ impl Job {
 #[derive(Default)]
 pub struct GpuTraining {
     job: Mutex<Option<Job>>,
+    diagnostic: Mutex<Option<Value>>,
+    evaluation: Mutex<Option<evaluation::Evaluation>>,
     /// Held for each DS U-Net inference. Status polling only takes `job` briefly, so it neither waits
     /// for inference nor makes an analysis fail.
     inference: Mutex<()>,
@@ -521,6 +536,7 @@ impl GpuTraining {
         if let Some(training) = self.job_slot().as_mut() && training.state()? == "running" {
             return Err(SessionError::not_ready("학습이 끝난 뒤 DS U-Net을 실행하세요."));
         }
+        self.check_evaluation_idle()?;
         Ok(gpu)
     }
 
@@ -701,9 +717,10 @@ impl GpuTraining {
             Ok(guard) => guard,
             Err(TryLockError::Poisoned(e)) => e.into_inner(),
             Err(TryLockError::WouldBlock) => {
-                return Err(SessionError::not_ready("DS U-Net 분석이 끝난 뒤 학습을 시작하세요."));
+                return Err(SessionError::not_ready("AI 환경 진단 또는 DS U-Net 분석이 끝난 뒤 학습을 시작하세요."));
             }
         };
+        self.check_evaluation_idle()?;
         let checkpoint = match config.get("checkpoint") {
             None | Some(Value::Null) => None,
             Some(Value::Str(key)) if !key.is_empty() => Some(key.clone()),
@@ -718,6 +735,14 @@ impl GpuTraining {
             (None | Some("local-unet"), None) => (None, None),
             _ => return Err(SessionError::bad_request("지원하지 않는 학습 모델입니다.")),
         };
+        let supplement = match config.get("public_cu") {
+            None | Some(Value::Bool(false)) => None,
+            Some(Value::Bool(true)) if model.is_some() || initial_model.is_some() => {
+                input.set("public_cu", true);
+                Some(public_cu(&dir).ok_or_else(|| SessionError::bad_request("실행 파일 옆의 공개 구리 학습 ZIP을 확인하세요."))?)
+            }
+            _ => return Err(SessionError::bad_request("공개 구리 자료는 DS 또는 ConvNeXt 전이학습에서만 사용합니다.")),
+        };
         let output = run_dir()?;
         for (i,file) in files.iter().enumerate() {
             fs::write(output.join(format!("input-{i}.zip")),file).map_err(io_error)?;
@@ -726,6 +751,7 @@ impl GpuTraining {
         fs::write(&data,input.build().to_json()).map_err(io_error)?;
         let mut command = training_command(&python, &runner, &output, epochs, 8, model.as_ref())?;
         if let Some(copy) = &initial_model { command.arg("--ds-checkpoint").arg(copy.path()); }
+        if let Some(archive) = supplement { command.arg("--existing-dataset").arg(archive); }
         let log = File::create(output.join("training.log")).map_err(io_error)?;
         command.stderr(Stdio::from(log.try_clone().map_err(io_error)?)).stdout(Stdio::from(log));
         #[cfg(windows)] {
@@ -738,16 +764,14 @@ impl GpuTraining {
     }
 
     pub fn status(&self) -> SessionResult<Value> {
-        let mut info = Obj::new().put("example",sample_dataset(&app_dir()?).is_some());
+        let dir = app_dir()?;
+        let mut info = Obj::new().put("example",sample_dataset(&dir).is_some())
+            .put("public_cu",public_cu(&dir).is_some());
         let mut slot = self.job_slot();
         if let Some(job) = slot.as_mut() {
             let state = job.state()?;
-            let mut log = File::open(job.dir.join("training.log")).map_err(io_error)?;
-            let end = log.metadata().map_err(io_error)?.len();
-            log.seek(SeekFrom::Start(end.saturating_sub(8192))).map_err(io_error)?;
-            let mut bytes = Vec::new();
-            log.take(8192).read_to_end(&mut bytes).map_err(io_error)?;
-            info = info.put("state",state).put("log",String::from_utf8_lossy(&bytes)).put("dir",job.dir.to_string_lossy())
+            let log = log_tail(&job.dir.join("training.log"))?;
+            info = info.put("state",state).put("log",log).put("dir",job.dir.to_string_lossy())
                 .put("id",job.dir.file_name().map(|n| n.to_string_lossy()));
             if let Some(key) = &job.checkpoint { info.set("checkpoint", key); }
             if state=="done" {

@@ -9,12 +9,18 @@
 <link rel="stylesheet" href="css/base.css">
 <link rel="stylesheet" href="css/grain-editor.css">
 <link rel="stylesheet" href="css/training.css">
+<link rel="stylesheet" href="css/evaluation.css">
 <script type="module" src="js/training.js"></script>
 </head>
 <body class="train-page">
-<header><div><strong>Cu pad grain size 분석</strong><a href="./">분석 화면</a></div></header>
+<header><div><strong>Cu pad grain size 분석</strong><button type="button" class="ui-btn ui-btn--small ai-diagnostics" id="ai-diagnostics" aria-haspopup="dialog" aria-live="polite">AI 진단 중</button><a href="./">분석 화면</a></div></header>
 <main>
-  <h1>경계 학습 데이터 만들기</h1>
+  <nav class="work-nav" aria-label="학습 및 평가">
+    <a id="training-link" href="#training" aria-current="page">데이터 관리와 학습</a>
+    <a id="evaluation-link" href="#evaluation">최종 평가</a>
+  </nav>
+  <div id="training-view">
+  <h1 id="training-title" tabindex="-1">경계 학습 데이터 만들기</h1>
   <p class="intro">아래 순서대로 진행하면 훈련 데이터, 검증 데이터, GPU 학습, 결과 확인까지 끝납니다.</p>
   <nav aria-label="진행 단계"><ol class="wiz-steps" id="steps">
     <li><button type="button" data-step="1"><span class="wiz-num">1</span><span class="wiz-name">시작</span><small></small></button></li>
@@ -23,7 +29,27 @@
     <li><button type="button" data-step="4"><span class="wiz-num">4</span><span class="wiz-name">GPU 학습</span><small></small></button></li>
     <li><button type="button" data-step="5"><span class="wiz-num">5</span><span class="wiz-name">결과</span><small></small></button></li>
   </ol></nav>
-  <p id="page-status" class="wiz-page-status" role="status"></p>
+  <p id="page-status" class="wiz-page-status" role="status" tabindex="-1"></p>
+  <section class="split-manager" aria-labelledby="split-title">
+    <h2 id="split-title">데이터셋 관리</h2>
+    <p id="split-summary"></p>
+    <div class="wiz-actions">
+      <button type="button" class="ui-btn" id="add-existing">샘플·데이터셋 ZIP 불러오기</button>
+      <button type="button" class="ui-btn" id="bundle" disabled>데이터셋 ZIP 저장</button>
+      <a href="#evaluation" class="ev-enter">최종 평가로 이동</a>
+    </div>
+    <p class="wiz-note" id="bundle-note"></p>
+    <p class="wiz-error" id="split-error" role="alert" tabindex="-1" hidden></p>
+    <p id="result-status" role="status"></p>
+    <details id="test-panel">
+      <summary>최종 평가 <span id="count-test"></span></summary>
+      <p>훈련과 검증에 쓰지 않은 Die의 원본에 직접 그리세요. 이 자료는 저장한 ZIP에 포함되며 GPU 학습과 최적 모델 선정에서 제외됩니다.</p>
+      <button type="button" class="ui-btn" id="open-test">최종 평가 원본 열기</button>
+      <p class="wiz-status" id="status-test" role="status"></p>
+      <ul class="wiz-list" id="list-test"></ul>
+      <p class="wiz-empty" id="empty-test">독립적인 최종 평가를 하려면 샘플을 한 개 이상 추가하세요.</p>
+    </details>
+  </section>
   <input id="original" type="file" accept=".tif,.tiff,.png,.jpg,.jpeg" hidden>
   <input id="existing-files" type="file" accept=".zip" multiple hidden>
 
@@ -33,7 +59,6 @@
       <button type="button" class="wiz-choice" id="mode-real"><strong>회사 원본으로 시작</strong><span>TIFF·PNG·JPEG 원본에서 직접 경계를 그려 학습 자료를 만듭니다.</span></button>
       <button type="button" class="wiz-choice" id="mode-practice"><strong>연습 영상으로 먼저 해보기</strong><span>합성 Cu 영상 2장으로 훈련·검증·학습 순서를 끝까지 연습합니다.</span></button>
     </div>
-    <p class="wiz-resume">전에 저장한 샘플이 있으면 <button type="button" class="ui-btn" id="add-existing">저장한 샘플 ZIP 불러오기</button></p>
     <h3>시작 전에 알아둘 것</h3>
     <ul class="wiz-notes">
       <li><b>훈련 데이터</b>는 모델이 배우는 정답입니다.</li>
@@ -93,7 +118,12 @@
     <details class="wiz-settings" open><summary>시작 가중치와 학습 설정</summary>
       <div class="train-params">
         <div><label for="w-epochs">학습 반복 횟수 (epoch)</label><input id="w-epochs" type="number" value="12" min="1" max="1000" step="1" required></div>
-        <div><label for="w-model">학습 시작 가중치</label><select id="w-model"><option value="ds-unet">기존 DS U-Net · 기본 전이학습</option><option value="local-unet">U-Net · 처음부터 학습</option></select></div>
+        <div><label for="w-model">학습 시작 가중치</label><select id="w-model" aria-describedby="w-model-note"><option value="ds-unet">기존 DS U-Net · 기본 전이학습</option><option value="local-unet">U-Net · 처음부터 학습</option></select></div>
+      </div>
+      <p id="w-model-note" class="wiz-note" role="status"></p>
+      <div id="w-model-public-row" class="train-public" hidden>
+        <label><input id="w-model-public" type="checkbox" aria-describedby="w-public-help"> 공개 구리 경계 패치로 보조 훈련</label>
+        <p class="wiz-note" id="w-public-help"><span id="public-patch-count"></span>논문 수동 라벨과 EBSD 추정 경계를 훈련에만 사용합니다.</p>
       </div>
     </details>
     <p id="checkpoint-status" class="wiz-note" role="status"></p>
@@ -111,11 +141,40 @@
   <section class="wiz-panel" data-panel="5" aria-labelledby="p5-title" hidden>
     <h2 id="p5-title" tabindex="-1">5. 결과 확인</h2>
     <p id="verdict" class="wiz-verdict"></p>
+    <section id="validation-sizes" aria-labelledby="size-title" hidden>
+      <h3 id="size-title">크기별 검출 재현율과 과병합</h3>
+      <p id="size-cutoffs" class="wiz-note"></p>
+      <div class="measurement-scroll" role="region" aria-label="검증 크기별 재현율과 과병합" tabindex="0">
+        <table class="wiz-table">
+          <caption>검출은 IoU 0.50 이상으로 한 번씩 짝을 찾은 결정립입니다.</caption>
+          <thead><tr><th scope="col">방법</th><th scope="col">소형<small>검출 / 검수</small></th><th scope="col">중형<small>검출 / 검수</small></th><th scope="col">대형<small>검출 / 검수</small></th><th scope="col">과병합률<small>과병합 / 예측</small></th><th scope="col">병합 초과<small>검수 100개당</small></th><th scope="col">분할 초과<small>검수 100개당</small></th></tr></thead>
+          <tbody id="size-rows"></tbody>
+        </table>
+      </div>
+      <p id="selection-note"></p>
+      <details id="epoch-list">
+        <summary>epoch별 점수와 선정 기준</summary>
+        <p class="wiz-note">모든 검증 영상에서 개수와 중앙 ECD를 측정한 epoch 중 종합 손실이 가장 낮은 가중치를 저장합니다. 검수 3개가 하나로 합쳐지면 병합 초과는 2개입니다. 분할 초과는 반대 방향으로 셉니다.</p>
+        <p class="wiz-note">경계 F1(2화소 20%, 1화소 10%), 약한 경계 재현율 15%, 크기별 재현율 15%, 결정립 F1 10%는 1에서 각 값을 뺍니다. 여기에 병합 초과율 12%, 분할 초과율 8%, 개수·직경 오차 10%를 반영합니다. 소형에 2배, 중형·대형에 각 1배를 줍니다. 비어 있는 구간이나 약한 경계 표식이 없는 항목은 제외해 나머지 비중을 다시 계산합니다.</p>
+        <div class="measurement-scroll epoch-scroll" role="region" aria-label="epoch별 검증 점수" tabindex="0">
+          <table class="wiz-table">
+            <caption>같은 점수라면 소형 재현율, 개수·직경 평균 오차, 결정립 F1, 경계 F1, 이른 epoch 순서로 고릅니다.</caption>
+            <thead><tr><th scope="col">epoch</th><th scope="col">분할</th><th scope="col">종합 손실</th><th scope="col">경계 F1<small>2화소</small></th><th scope="col">경계 F1<small>1화소</small></th><th scope="col">약한 경계<small>재현율</small></th><th scope="col">평균 오차</th><th scope="col">소형</th><th scope="col">중형</th><th scope="col">대형</th><th scope="col">병합 초과<small>100개당</small></th><th scope="col">분할 초과<small>100개당</small></th><th scope="col">결정립 F1</th></tr></thead>
+            <tbody id="epoch-rows"></tbody>
+          </table>
+        </div>
+      </details>
+    </section>
+    <p id="epoch-note" hidden></p>
+    <p class="table-hint wiz-note">표를 가로로 스크롤하면 ECD와 F1을 볼 수 있습니다.</p>
+    <div class="measurement-scroll" role="region" aria-label="검증 측정 결과" tabindex="0">
     <table class="wiz-table" id="result-table">
       <caption>검증 Die의 학습 전후 결과 · 개수·직경 오차는 작을수록, F1과 재현율은 클수록 좋습니다.</caption>
-      <thead><tr><th scope="col">방법</th><th scope="col">결정립 개수 오차</th><th scope="col">중앙 직경 오차</th><th scope="col">결정립 F1<small>IoU ≥ 0.50</small></th><th scope="col">경계 F1<small>2픽셀 허용</small></th><th scope="col">약한 경계 재현율</th></tr></thead>
+      <thead><tr><th scope="col">방법</th><th scope="col">결정립 개수 오차</th><th scope="col">중앙 직경 오차</th><th scope="col">ECD 측정<small>성공 / 전체</small></th><th scope="col">미검출 영상</th><th scope="col">결정립 F1<small>IoU ≥ 0.50</small></th><th scope="col">경계 F1<small>2픽셀 허용</small></th><th scope="col">약한 경계 재현율</th></tr></thead>
       <tbody id="result-rows"></tbody>
     </table>
+    </div>
+    <p id="ecd-note" role="status"></p>
     <figure id="result-figure" class="wiz-figure" hidden>
       <div id="figure-captions" class="wiz-captions"></div>
       <img id="result-image" alt="검증 샘플 하나에서 정답과 각 방법이 찾은 경계 비교">
@@ -124,11 +183,10 @@
     <p class="wiz-note" id="result-note"></p>
     <div class="wiz-actions">
       <button type="button" class="train-primary" id="model">학습 모델 저장 (.pt)</button>
-      <button type="button" class="ui-btn" id="bundle">데이터셋 ZIP 저장</button>
+      <a href="#evaluation" id="eval-from-training" class="ev-enter">이 모델로 최종 평가</a>
       <button type="button" class="ui-btn" data-go="2">라벨 더 추가하기</button>
     </div>
     <p class="wiz-dir">결과 폴더 · <span id="directory"></span></p>
-    <p id="result-status" role="status"></p>
   </section>
 
   <details class="wiz-more">
@@ -140,13 +198,18 @@
       <div id="zip-fields"><label for="zips">훈련 자료 선택</label><input id="zips" type="file" accept=".zip" multiple><small>데이터셋 ZIP 또는 샘플 ZIP을 고르세요. 훈련용은 학습에, 검증용은 점수 계산에 씁니다.</small></div>
       <div id="manifest-fields" hidden><label for="dataset">데이터셋 JSON 전체 경로</label><input id="dataset" type="text" placeholder="D:\Cu\dataset.json" spellcheck="false"></div>
       <p id="example-note" hidden>기존 합성 데이터셋에서 훈련·검증용으로 나눈 이미지를 사용합니다.</p>
-      <div class="train-params"><div><label for="epochs">학습 반복 횟수 (epoch)</label><input id="epochs" type="number" value="12" min="1" max="1000" step="1" required></div><div><label for="architecture">학습 시작 가중치</label><select id="architecture"><option value="ds-unet">기존 DS U-Net · 기본 전이학습</option><option value="local-unet">U-Net · 처음부터 학습</option></select></div></div>
+      <div class="train-params"><div><label for="epochs">학습 반복 횟수 (epoch)</label><input id="epochs" type="number" value="12" min="1" max="1000" step="1" required></div><div><label for="architecture">학습 시작 가중치</label><select id="architecture" aria-describedby="architecture-note"><option value="ds-unet">기존 DS U-Net · 기본 전이학습</option><option value="local-unet">U-Net · 처음부터 학습</option></select></div></div>
+      <p id="architecture-note" class="wiz-note" role="status"></p>
+      <div id="architecture-public-row" class="train-public" hidden>
+        <label><input id="architecture-public" type="checkbox" aria-describedby="advanced-public-help"> 공개 구리 경계 패치로 보조 훈련</label>
+        <p class="wiz-note" id="advanced-public-help">훈련 영상 한 장당 2개씩, 회차당 최대 681개를 추가합니다. 논문 수동 라벨과 EBSD 추정 경계를 훈련에만 사용합니다.</p>
+      </div>
       <button class="ui-btn" id="start-advanced" disabled>이 자료로 GPU 학습 시작</button>
       <p id="advanced-error" class="wiz-error" role="alert" hidden></p>
     </form>
     <section class="wiz-more-part">
       <h3>용도를 직접 정해 라벨링</h3>
-      <p>최종 평가 자료처럼 훈련·검증 밖의 용도로 저장할 때 씁니다. 저장한 샘플은 위 단계의 목록에도 들어갑니다.</p>
+      <p>저장한 샘플은 지정한 용도의 목록에 추가됩니다. 최종 평가에는 모델 초안을 보지 않은 원본만 사용하세요.</p>
       <button type="button" class="ui-btn" id="pick-free">원본 열기</button>
       <p class="wiz-status" id="status-free" role="status"></p>
     </section>
@@ -166,5 +229,151 @@
       </ol>
     </section>
   </details>
+  </div>
+  <section id="evaluation-view" aria-labelledby="evaluation-title" hidden>
+    <h1 id="evaluation-title" tabindex="-1">최종 평가</h1>
+    <p class="intro">같은 검수 영상에서 두 모델을 비교합니다. 최종 평가 결과를 보고 모델을 다시 고르면 새 Die로 평가하세요.</p>
+    <details class="eval-setup" id="eval-setup" open>
+      <summary>평가 자료와 모델 선택</summary>
+      <form id="eval-form">
+        <fieldset id="eval-inputs">
+          <legend class="ev-sr">최종 평가 설정</legend>
+          <div class="ev-columns">
+            <div>
+              <label for="eval-source">데이터셋</label>
+              <select id="eval-source">
+                <option value="samples">데이터셋 관리의 현재 목록</option>
+                <option value="dataset">저장한 데이터셋 ZIP 열기</option>
+              </select>
+              <div id="eval-upload" hidden>
+                <label for="eval-dataset">훈련·검증·최종 평가가 포함된 ZIP</label>
+                <input id="eval-dataset" type="file" accept=".zip" aria-describedby="eval-counts">
+              </div>
+              <p id="eval-counts" class="ev-muted" role="status"></p>
+              <a id="eval-manage" href="#training">데이터셋 관리로 이동</a>
+            </div>
+            <div>
+              <label for="eval-mode">두 모델의 분할 방식</label>
+              <select id="eval-mode" aria-describedby="eval-method">
+                <option value="pair">R3 DS · 영역 쌍 병합 (0.40)</option>
+                <option value="s5">S5 · DS 또는 ConvNeXt</option>
+              </select>
+              <p id="eval-method" class="ev-muted"></p>
+            </div>
+          </div>
+          <div class="ev-columns ev-models">
+            <div>
+              <label for="eval-before">기준 모델</label>
+              <select id="eval-before"></select>
+              <div id="eval-before-upload" hidden>
+                <label for="eval-before-file">기준 가중치 파일</label>
+                <input id="eval-before-file" type="file" accept=".pt">
+              </div>
+            </div>
+            <div>
+              <label for="eval-after">후보 모델</label>
+              <select id="eval-after"></select>
+              <div id="eval-after-upload" hidden>
+                <label for="eval-after-file">후보 가중치 파일</label>
+                <input id="eval-after-file" type="file" accept=".pt">
+              </div>
+            </div>
+          </div>
+          <p class="ev-muted" id="eval-scope">최종 평가용 수동 라벨만 채점합니다. 모델과 분석 기본값은 그대로 유지됩니다.</p>
+        </fieldset>
+        <div class="ev-actions">
+          <button type="submit" class="train-primary" id="eval-start" disabled>최종 평가 시작</button>
+          <span class="ev-muted" id="eval-why" role="status"></span>
+        </div>
+      </form>
+    </details>
+    <div id="eval-progress" class="wiz-progress" role="status" hidden>
+      <p id="eval-state"></p>
+      <progress id="eval-bar" aria-labelledby="eval-state"></progress>
+    </div>
+    <p id="eval-error" role="alert" tabindex="-1" hidden></p>
+    <button type="button" id="eval-refresh" class="ui-btn" hidden>평가 상태 다시 확인</button>
+    <section id="eval-result" aria-labelledby="eval-heading" hidden>
+      <div class="ev-heading-row">
+        <div><h2 id="eval-heading" tabindex="-1">최근 완료한 평가</h2><p id="eval-info"></p></div>
+        <button class="train-primary" id="eval-report" type="button">보고서 ZIP 저장</button>
+      </div>
+      <p id="eval-report-status" role="status"></p>
+      <div id="eval-model-names"></div>
+      <div id="eval-notice" role="status">
+        <strong id="eval-verdict"></strong>
+        <ul id="eval-warnings"></ul>
+      </div>
+      <nav class="ev-jumps" aria-label="최종 평가 결과 항목">
+        <a href="#ev-accuracy">전체 지표</a><a href="#ev-dies">Die별 비교</a>
+        <a href="#ev-preview">오류 위치</a><a href="#ev-size">ECD 분포</a><a href="#ev-backup">모델 보관</a>
+      </nav>
+      <section id="ev-accuracy" class="ev-block">
+        <h3>전체 지표</h3>
+        <p class="ev-muted">한 Die 안에서 영상별 오차를 평균한 뒤 모든 Die에 같은 비중을 줍니다. 차이는 후보에서 기준을 뺀 값입니다.</p>
+        <p id="eval-boundary-goal" class="wiz-verdict" hidden></p>
+        <div id="eval-metrics"></div>
+        <div id="eval-boundaries" hidden></div>
+        <p id="eval-weak-scope" class="ev-muted" hidden></p>
+        <p id="eval-paired"></p>
+        <div id="eval-errors"></div>
+        <div id="eval-severity"></div>
+        <p class="ev-muted">과분할은 여러 예측으로 나뉜 검수 결정립 수, 과병합은 검수 결정립 여러 개가 합쳐진 예측 수입니다. 검수 결정립 3개가 한 예측에 합쳐지면 과병합 1건, 병합 초과 2개입니다. 분할 초과는 반대 방향으로 셉니다. 완전 미검출은 예측과 한 화소도 겹치지 않는 검수 결정립입니다. 오류 유형은 서로 겹칠 수 있습니다.</p>
+      </section>
+      <section id="ev-dies" class="ev-block">
+        <h3>Die별 비교</h3>
+        <p class="ev-muted">기준 → 후보 순서입니다. Die 이름을 선택하면 해당 영상으로 이동합니다.</p>
+        <div id="eval-dies"></div>
+      </section>
+      <section id="ev-preview" class="ev-block">
+        <h3 tabindex="-1" id="eval-preview-title">영상별 경계와 오류 위치</h3>
+        <div class="ev-images">
+          <div><label for="eval-sample">최종 평가 영상</label><select id="eval-sample"></select></div>
+          <div><label for="eval-view">표시 항목</label><select id="eval-view">
+            <option value="contours">검수 경계와 예측 경계</option><option value="errors">분할 오류와 미대응 위치</option>
+            <option value="weak" disabled>약한 경계 검출과 누락</option>
+          </select></div>
+        </div>
+        <div class="ev-actions">
+          <button type="button" class="ui-btn ui-btn--small" id="eval-prev">이전 영상</button>
+          <span id="eval-index" role="status"></span>
+          <button type="button" class="ui-btn ui-btn--small" id="eval-next">다음 영상</button>
+          <button type="button" class="ui-btn ui-btn--small" id="eval-zoom" aria-pressed="false">미리보기 확대</button>
+        </div>
+        <figure class="ev-figure">
+          <div id="eval-image-scroll" tabindex="0" role="region" aria-label="나란히 비교한 영상">
+            <img id="eval-image" alt="" hidden>
+            <p id="eval-image-status" role="status"></p>
+          </div>
+          <figcaption id="eval-legend"></figcaption>
+        </figure>
+        <div id="eval-field-metrics"></div>
+        <p class="ev-muted">IoU 0.50 이상인 영역을 일대일로 대응합니다. 미대응에는 과분할·과병합으로 짝을 잃은 결정립도 포함됩니다. 정확한 중심 좌표는 보고서의 per-grain.csv에 있습니다.</p>
+      </section>
+      <section id="ev-size" class="ev-block">
+        <h3>결정립별 ECD 분포</h3>
+        <p class="ev-muted">유효 영역의 결정립을 하나씩 모은 분포입니다. D10·D50·D90은 각각 10·50·90백분위 직경입니다. 표준편차는 관측한 전체 결정립으로 계산합니다.</p>
+        <div id="eval-distribution"></div>
+        <div id="eval-range" aria-hidden="true"></div>
+        <h4>크기별 검출과 직경 오차</h4>
+        <p id="eval-band-note" class="ev-muted"></p>
+        <div id="eval-band-counts"></div>
+        <div id="eval-bands"></div>
+        <div id="eval-coverage"></div>
+        <p class="ev-muted">한 쌍의 검수 직경과 예측 직경은 다른 구간에 속할 수 있습니다. 대응률은 검수 결정립 중 짝을 찾은 비율입니다. 직경 오차는 대응된 쌍의 절대 상대오차 평균입니다. 측정할 수 없는 값은 —로 표시합니다.</p>
+      </section>
+      <section id="ev-backup" class="ev-block">
+        <h3>모델 보관과 복귀</h3>
+        <p>현재 비교한 가중치를 각각 저장할 수 있습니다. 분석 화면의 경계 설정에서 <b>내 PC에서 .pt 열기</b>로 사용할 파일을 선택하세요. 이전 모델로 돌아가려면 같은 방식으로 기준 파일을 선택합니다.</p>
+        <div class="ev-actions">
+          <button class="ui-btn" type="button" id="eval-save-before">기준 가중치 저장</button>
+          <button class="ui-btn" type="button" id="eval-save-after">후보 가중치 저장</button>
+        </div>
+        <p id="eval-save-status" role="status"></p>
+        <p class="ev-muted">다음 평가를 시작하거나 프로그램을 닫기 전에 필요한 가중치를 저장하세요. 보고서 ZIP에는 영상과 측정 결과가 들어 있으며 가중치는 별도로 보관합니다.</p>
+        <details><summary>실행 폴더와 파일 지문</summary><div id="eval-provenance"></div></details>
+      </section>
+    </section>
+  </section>
 </main>
 </body></html>

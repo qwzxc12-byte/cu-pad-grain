@@ -3,12 +3,11 @@
 Usage: sweep192.py CANDIDATE [CANDIDATE ...] [--thresholds 0.35 0.45 ...] [--tune-split tune] [--test-split test+test_add]
 A candidate is one model or several models joined with '+', whose 8-fold averaged score maps are averaged pixel
 by pixel. A model is a run name (runs/<name>/best.pt) or NAME=path/to/checkpoint.pt.
-Score maps are cached in eval/scores/<name>/<field>.npy.
-The cutoff with the highest tune S5 paper-macro F1 is applied unchanged to the test split. Test scores at every
-cutoff are also written so the transfer of the tune choice can be checked. Results: eval/sweep-<candidate>.json.
+Score maps are cached by checkpoint and input digest. Only the best tune cutoff is applied to test.
 """
 import argparse
 import collections
+import hashlib
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -20,21 +19,29 @@ from PIL import Image
 from common192 import ROOT, RUNNER, THRESHOLD, counts, field_sets, gray, load_model, metrics, s4_mask, score_map, write_json
 
 
-def cached_scores(member, fields):
+def cached_scores(member, fields, roles):
     """Field key -> 8-fold averaged score map of one model, computed once and kept on disk."""
     name, _, source = member.partition("=")
     checkpoint = Path(source).resolve() if source else ROOT / "runs" / name / "best.pt"
-    folder = ROOT / "eval" / "scores" / name
+    from grain_splits import check_label_splits, history
+    with checkpoint.open("rb") as f:
+        digest = hashlib.file_digest(f, "sha256").hexdigest()
+    state = torch.load(checkpoint, weights_only=True, map_location="cpu")
+    check_label_splits(ROOT, roles, history(digest, state.get("split_lineage"), state.get("starting_checkpoint_sha256")))
+    del state
+    folder = ROOT / "eval" / "scores" / digest
     folder.mkdir(parents=True, exist_ok=True)
-    missing = [f for f in fields if not (folder / f"{f['key']}.npy").exists()]
+    def cached(f):
+        return folder / (hashlib.sha256(f["contrast"].tobytes() + str(f["contrast"].shape).encode()).hexdigest() + ".npy")
+    missing = [f for f in fields if not cached(f).exists()]
     if missing:
         model, _ = load_model(str(checkpoint))
         with torch.no_grad():
             for f in missing:
-                np.save(folder / f"{f['key']}.npy", score_map(model, f["contrast"], True))
+                np.save(cached(f), score_map(model, f["contrast"], True))
         del model
         torch.cuda.empty_cache()
-    return {f["key"]: np.load(folder / f"{f['key']}.npy") for f in fields}
+    return {f["key"]: np.load(cached(f), allow_pickle=False) for f in fields}
 
 
 def field_counts(field, scores, threshold, dest):
@@ -67,25 +74,27 @@ def main():
     parser.add_argument("--tune-split", default="tune", help="split (or a+b) that chooses the cutoff")
     parser.add_argument("--test-split", default="test+test_add", help="split (or a+b) that reports the result")
     args = parser.parse_args()
-    tune_fields, test_fields = field_sets(args.tune_split), field_sets(args.test_split)
-    every_field = tune_fields + test_fields
+    from grain_splits import check_label_splits
+    roles = [("tune", args.tune_split), ("test", args.test_split)]
+    check_label_splits(ROOT, roles)
+    tune_fields = field_sets(args.tune_split)
     for candidate in args.candidates:
         members = candidate.split("+")
         label = "+".join(m.partition("=")[0] for m in members)
-        member_maps = [cached_scores(m, every_field) for m in members]
-        maps = {f["key"]: np.mean([m[f["key"]] for m in member_maps], axis=0) for f in every_field}
+        def maps_for(fields):
+            member_maps = [cached_scores(m, fields, roles) for m in members]
+            return {f["key"]: np.mean([m[f["key"]] for m in member_maps], axis=0) for f in fields}
+        maps = maps_for(tune_fields)
         work = ROOT / "eval" / "work" / "sweep" / label
         tune = [score_split(tune_fields, maps, t, work / "tune" / f"{t:.2f}") for t in args.thresholds]
-        test = [score_split(test_fields, maps, t, work / "test" / f"{t:.2f}") for t in args.thresholds]
         chosen = max(range(len(args.thresholds)), key=lambda i: tune[i]["s5_doi_macro_f1"])
-        default = args.thresholds.index(THRESHOLD) if THRESHOLD in args.thresholds else None
+        test_fields = field_sets(args.test_split)
+        test = score_split(test_fields, maps_for(test_fields), args.thresholds[chosen], work / "test" / "locked")
         result = dict(candidate=label, tune_split=args.tune_split, test_split=args.test_split,
-                      chosen_threshold=args.thresholds[chosen], tune=tune, test=test,
-                      test_at_chosen=test[chosen], test_at_default=test[default] if default is not None else None)
+                      chosen_threshold=args.thresholds[chosen], tune=tune, test=[test], test_at_chosen=test)
         write_json(ROOT / "eval" / f"sweep-{label}.json", result)
         print(label, "tune-chosen cutoff %.2f" % args.thresholds[chosen],
-              "test S5 macro %.3f pooled %.3f" % (test[chosen]["s5_doi_macro_f1"], test[chosen]["s5"]["f1"]),
-              "| every cutoff", " ".join("%.2f:%.3f" % (t, r["s5_doi_macro_f1"]) for t, r in zip(args.thresholds, test)),
+              "test S5 macro %.3f pooled %.3f" % (test["s5_doi_macro_f1"], test["s5"]["f1"]),
               flush=True)
 
 

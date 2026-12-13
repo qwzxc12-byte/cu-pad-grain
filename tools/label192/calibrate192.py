@@ -87,6 +87,8 @@ def main():
     parser.add_argument("--split", default="train", help="reviewed tiles to measure, for example train+train_add")
     parser.add_argument("--out", default="calibration.json")
     args = parser.parse_args()
+    from grain_splits import check_label_splits
+    check_label_splits(ROOT, [("train", args.split)])
     records = []
     for tile in split_tiles(args.split):
         role = final_role(tile)

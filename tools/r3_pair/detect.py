@@ -11,8 +11,8 @@ and receives
   regions.u32le  uint32 little-endian grain ids, 0 outside the ROI (width x height values)
 The checkpoint is opened once with grain_annotation.trained_model(fingerprint=True). Its pair_compatible flag (the
 Phase 6 DS weights or a DS checkpoint trained on from them) is required here as well as in the analyzer's preflight,
-so a standalone run refuses other weights too. The CNN then runs once, through grain_annotation.boundary_scores()
-on contrast.pgm as given; nothing is preprocessed again.
+so a standalone run refuses other weights too. The CNN reads contrast.pgm as given. A model with
+multi-distance refinement can reuse this input with its reference decoder on unfamiliar fields.
 """
 import argparse
 import sys
@@ -52,7 +52,15 @@ def main():
     cnn, _ = trained_model(a.checkpoint, device, fingerprint=True)
     if getattr(cnn, "pair_compatible", None) is not True:
         raise ValueError("영역 쌍 병합에는 R3 DS 배포 가중치 또는 그 모델에서 이어 학습한 DS 체크포인트가 필요합니다.")
-    labels = segment(boundary_scores(cnn, contrast), image, roi.reshape(contrast.shape))
+    links = getattr(cnn, "grain_links", None)
+    trace = {}
+    labels = segment(boundary_scores(cnn, contrast), image, roi.reshape(contrast.shape),
+                     links=links, contrast=contrast, trace=trace)
+    if links is not None:
+        print({"multiscale": "네 거리의 가로·세로 경계로 소형 결정립을 보정했습니다.",
+               "reference_texture": "훈련 영상의 밝기 변화 범위를 벗어나 시작 R3를 사용했습니다.",
+               "reference_fragmentation": "과분할 위험이 커 시작 R3를 사용했습니다.",
+               "standard": "R3 기본 구분을 유지했습니다."}[trace["route"]], flush=True)
     out = a.work / "regions.u32le"
     pending = out.with_suffix(".partial")
     labels.astype("<u4").tofile(pending)

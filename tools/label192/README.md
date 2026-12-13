@@ -1,5 +1,7 @@
 # label192 도구
 
+0.4.29부터는 train, tune, test 용도를 분할 이름에 표시합니다. train+train_add, company_tune, test+test_add처럼 같은 용도끼리 묶으세요. 원본·논문·시야·Die가 다른 분할과 겹치면 실행이 중단됩니다. sweep192.py는 검증에서 선택한 문턱으로만 최종 평가하며 결과의 test 배열에는 선택된 값 하나만 남깁니다. 기존 test_at_default 필드는 더 이상 생성하지 않습니다.
+
 192 px 타일에 Cu 결정립 경계를 중심선으로 라벨링하고, DS U-Net을 학습·평가하는 도구입니다. 0.4.26의 공개 데이터셋(Cu-grain-label192-dataset.zip)과 최고 가중치(label192-real109.pt)를 이 도구로 만들었습니다.
 
 회사에서 LLM 에이전트로 추가 학습 데이터를 만들 때는 사람용 안내 회사-LLM-학습데이터-지침.md(배포 ZIP 최상위, 저장소의 docs 폴더)를 먼저 읽고, LLM에게는 이 폴더의 COMPANY.md를 따르게 합니다.

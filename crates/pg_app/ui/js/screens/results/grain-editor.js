@@ -271,8 +271,10 @@ export function openGrainEditor(api, im, onSample, options = {}) {
         if (!split.value) reasons.push("자료 용도 선택");
         if (!die.value.trim()) reasons.push("Die ID 입력");
         if (!confirmReview.checked) reasons.push("‘모든 경계를 확인했습니다’ 체크");
-        if ((model.agentAssisted || model.cnnSeen) && split.value === "test") reasons.push("초안을 본 범위는 최종 평가로 저장할 수 없음");
-        const conflict = options.conflict?.({die:die.value.trim(), original:model.meta.original_sha256,
+        if ((!im.manual || model.agentAssisted || model.cnnSeen) && split.value === "test") reasons.push("초안을 본 범위는 최종 평가로 저장할 수 없음");
+        const conflict = options.conflict?.({die:die.value.trim(), original:model.meta.original_sha256, split:split.value,
+            key:[model.meta.original_sha256,bounds.x,bounds.y,bounds.w,bounds.h].join("/"),
+            pixels:model.meta.image_pixels_sha256, condition:model.meta.condition,
             source:model.meta.synthetic ? "synthetic" : "real"});
         if (conflict) reasons.push(conflict);
         return reasons;
@@ -285,7 +287,7 @@ export function openGrainEditor(api, im, onSample, options = {}) {
         saveHint.textContent = reasons.length ? "저장하려면 · "+reasons.join(" · ") : "저장할 준비가 됐습니다.";
         if (undoButton) undoButton.disabled = locked || !model?.history.length;
         save.disabled = locked || !model || reasons.length > 0;
-        split.querySelector('option[value="test"]').disabled = !!(model?.agentAssisted || model?.cnnSeen);
+        split.querySelector('option[value="test"]').disabled = !im.manual || !!(model?.agentAssisted || model?.cnnSeen);
         jobSave.disabled = proposalOpen.disabled = locked || split.value === "test";
         proposalRow.hidden = !preview;
         closeButton.disabled = busy && !!model;
@@ -385,6 +387,7 @@ export function openGrainEditor(api, im, onSample, options = {}) {
             const kind = splitNames[split.value].replace(" ","");
             saveBlob(file,kind+"_"+name+"_"+[bounds.x,bounds.y,bounds.w,bounds.h].join("-")+"_labels.zip");
             onSample?.({key:[model.meta.original_sha256,bounds.x,bounds.y,bounds.w,bounds.h].join("/"),file,name:im.file_name,
+                pixels:model.meta.image_pixels_sha256, condition:model.meta.condition,
                 die:die.value.trim(),split:split.value,area:bounds.w+" × "+bounds.h,original:model.meta.original_sha256,
                 source:model.meta.synthetic ? "synthetic" : "real"});
             dirty = false;

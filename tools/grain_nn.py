@@ -9,8 +9,13 @@ import os
 from pathlib import Path
 import subprocess
 import shutil
+import sys
 import zipfile
 from statistics import mean, variance
+from typing import NamedTuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from grain_splits import check_held_out, SampleRegistry, add900_rows, lineage, merge, normalize
 
 import numpy as np
 from PIL import Image
@@ -31,27 +36,60 @@ WEAK_IMAGE_FACTOR = 0.8
 WEAK_IMAGE_FLOOR = 0.2
 CALIBRATED_CUTOFF = 0.65
 EXISTING_FORMAT = "astra-reviewed-centerline-patches/v1"
-COMPANY_SELECTION = (
-    "tune/runner-default-S5, equal die weight: minimize (count_error + size_error) / 2 "
-    "(complete measurements first), then maximize instance_f1_50, then final_f1; "
-    "earliest tied epoch, nearest starting threshold then lower cutoff within each epoch"
+PUBLIC_CU_SHA256 = "180417fcd72ee30a063ac697a3cc26adea8fa34bc7975f04b39dd7aa6bea564c"
+SIZE_WEIGHTS = {"small": 2, "middle": 1, "large": 1}
+SELECTION = (
+    "complete tune measurements only. Minimize weighted loss: 20% final boundary F1 deficit at 2 px, "
+    "10% at 1 px, 15% weak-boundary recall deficit at 2 px, 12% merge excess and 8% split excess "
+    "per reviewed grain, 15% pooled IoU50 recall deficit (small:middle:large = 2:1:1), "
+    "10% instance F1 deficit and 10% mean count/ECD error. Use equal die weights for image metrics. "
+    "Omit and renormalize missing weak labels and empty size bands. Ties prefer small recall, "
+    "lower count/ECD error, instance F1, boundary F1, earliest epoch"
 )
+COMPANY_SELECTION = "tune/runner-default-S5, " + SELECTION + ". Within an epoch prefer nearest starting cutoff then lower"
+PAIR_MODE = "r3_ds_pair"
+PAIR_SELECTION = "tune/r3_ds_pair, fixed merge threshold, " + SELECTION
 
 
 def selection_metrics(summary):
     keys = ("count_error", "size_error", "instance_f1_50", "final_f1")
     metrics = {key: summary.get(key) for key in keys}
     complete = summary["complete_size_count"] == summary["images"]
-    metrics["mean_count_size_error"] = ((metrics["count_error"] + metrics["size_error"]) / 2
-                                        if complete else None)
+    for key in ("images", "ecd_measured", "ecd_missing", "no_detection", "ecd_coverage"):
+        metrics[key] = summary.get(key)
+    error = (metrics["count_error"] + metrics["size_error"]) / 2 if complete else None
+    metrics["mean_count_size_error"] = error
+    if "size_recall" in summary:
+        s = summary["size_recall"]
+        metrics["size_recall"] = s
+        metrics["final_f1_1px"] = summary["final_f1_1px"]
+        metrics["final_weak_recall"] = weak = summary.get("final_weak_recall")
+        metrics["weak_dies"] = summary.get("final_weak_recall_n", 0)
+        metrics["weak_pixels"] = summary.get("weak_pixels", 0)
+        metrics["selection_loss"] = None
+        if complete:
+            loss = (.20 * (1 - metrics["final_f1"]) + .10 * (1 - metrics["final_f1_1px"])
+                    + .12 * s["merge_excess_rate"] + .08 * s["split_excess_rate"]
+                    + .15 * (1 - s["weighted_recall"]) + .10 * (1 - metrics["instance_f1_50"]) + .10 * error)
+            metrics["selection_loss"] = loss/.85 if weak is None else loss + .15*(1-weak)
     return metrics
 
 
-def selection_rank(metrics):
+def error_rank(metrics):
+    """The 0.4.31 rule for replaying a saved history."""
     error = metrics["mean_count_size_error"]
     def higher(key):
         return metrics[key] if metrics[key] is not None else -1.
     return (-error if error is not None else -np.inf, higher("instance_f1_50"), higher("final_f1"))
+
+
+def selection_rank(metrics):
+    if "size_recall" not in metrics:
+        return error_rank(metrics)
+    loss = metrics["selection_loss"]
+    eligible = metrics["mean_count_size_error"] is not None and loss is not None and np.isfinite(loss)
+    small = metrics["size_recall"]["small"]["recall"]
+    return (-loss if eligible else -np.inf, small if small is not None else -1., *error_rank(metrics))
 
 
 def json_read(path):
@@ -101,6 +139,7 @@ def validate_manifest(path, data, require_all_splits=True):
         raise ValueError("Manifest source must be synthetic or real")
     samples = data["samples"]
     seen_ids, seen_inputs, dies, conditions, originals = set(), set(), {}, {}, {}
+    registry = SampleRegistry()
     for row in samples:
         sample_id = row["id"]
         if not sample_id or Path(sample_id).name != sample_id or sample_id in {".", ".."}:
@@ -115,14 +154,28 @@ def validate_manifest(path, data, require_all_splits=True):
         split = row["split"]
         if split not in {"train", "tune", "test"} or not row["die"] or not row["group"]:
             raise ValueError("Each sample needs a train/tune/test split, die, and group")
-        if dies.setdefault(row["die"], split) != split:
+        row["die"] = row["die"].strip()
+        if not row["die"] or dies.setdefault(normalize(row["die"]), split) != split:
             raise ValueError("The same die occurs in multiple splits")
         original = row.get("original", row["die"])
-        if not original or originals.setdefault(original, split) != split:
+        if not normalize(original) or originals.setdefault(normalize(original), split) != split:
             raise ValueError("The same original occurs in multiple splits")
         condition = row.get("condition")
-        if conditions.setdefault(row["die"], condition) != condition:
+        if conditions.setdefault(normalize(row["die"]), condition) != condition:
             raise ValueError("A die must have a single process condition")
+        meta_path = row["path"] / "sample.json"
+        if not meta_path.is_file() and data["source"] == "real":
+            raise ValueError("실측 샘플에는 검수 및 원본 식별 기록이 필요합니다.")
+        if meta_path.is_file():
+            meta = json_read(meta_path)
+            if data["source"] == "real" or "original_sha256" in meta:
+                if meta.get("source") != data["source"]:
+                    raise ValueError("목록과 샘플의 자료 출처가 다릅니다.")
+                registry.add(row, meta)
+                for field in ("source_sha256", "field", "doi", "image_pixels_sha256"):
+                    if meta.get(field):
+                        row[field] = meta[field]
+    lineage(samples)
     if require_all_splits and {r["split"] for r in samples} != {"train", "tune", "test"}:
         raise ValueError("All three splits must contain at least one sample")
     return data["source"], samples
@@ -192,63 +245,276 @@ def distances(mask):
 
 
 def boundary_prf(pred, target, target_dist):
-    near = distances(pred) <= TOLERANCE
+    pred_dist = distances(pred)
     pred_count = int(pred.sum())
     target_count = int(target.sum())
-    precision = float((pred & (target_dist <= TOLERANCE)).sum() / pred_count) if pred_count else float(not target_count)
-    recall = float((near & target).sum() / target_count) if target_count else float(not pred_count)
-    return near, {
-        "precision": precision,
-        "recall": recall,
-        "f1": 2 * precision * recall / (precision + recall) if precision + recall else 0.0,
-    }
+
+    def at(radius):
+        precision = (float((pred & (target_dist <= radius)).sum() / pred_count)
+                     if pred_count else float(not target_count))
+        recall = (float(((pred_dist <= radius) & target).sum() / target_count)
+                  if target_count else float(not pred_count))
+        return precision, recall, 2*precision*recall / (precision + recall) if precision + recall else 0.
+
+    precision, recall, f1 = at(TOLERANCE)
+    p1, r1, f1_1px = at(1)
+    return pred_dist <= TOLERANCE, dict(precision=precision, recall=recall, f1=f1,
+                                       precision_1px=p1, recall_1px=r1, f1_1px=f1_1px)
+
+
+def strict_boundary_f1(pred, target):
+    """Maximum one-to-one matching in the same 2 px Euclidean disk as the legacy F1.
+
+    Each source-to-sink path uses one predicted and one reference pixel. Capacities of one
+    prevent either from being reused. The sparse Dinic implementation avoids long searches
+    for an augmenting path on nearly identical contours.
+    """
+    if pred.shape != target.shape or pred.ndim != 2 or pred.dtype != bool or target.dtype != bool:
+        raise ValueError("경계 지도 크기와 형식을 확인하세요.")
+    n, m = int(pred.sum()), int(target.sum())
+    if not n or not m:
+        return 1. if n+m == 0 else 0.
+    if n == m and np.array_equal(pred, target):
+        return 1.
+    if n > m:
+        pred, target, n, m = target, pred, m, n
+    y, x = np.nonzero(pred)
+    r = TOLERANCE
+    lookup = np.full(tuple(length + 2*r for length in target.shape), -1, np.int32)
+    lookup[r:-r, r:-r][target] = np.arange(m, dtype=np.int32)
+    shifts = sorted((i*i+j*j, i, j) for i in range(-r, r+1) for j in range(-r, r+1) if i*i+j*j <= r*r)
+    neighbours = []
+    indptr = np.zeros(n+1, dtype=np.int64)
+    for _, i, j in shifts:
+        other = lookup[y+r+i, x+r+j]
+        found = np.flatnonzero(other >= 0).astype(np.int32)
+        neighbours.append((found, other[found]))
+        indptr[found+1] += 1
+    np.cumsum(indptr, out=indptr)
+    cursor = indptr[:-1].copy()
+    indices = np.empty(indptr[-1], dtype=np.int32)
+    for found, values in neighbours:
+        indices[cursor[found]] = values
+        cursor[found] += 1
+    del neighbours, cursor, lookup, y, x
+    # Node 0 is the source, then n pixels, then m pixels and finally the sink.
+    # The CSR row pointers include the sink's empty row.
+    offset = n + 1
+    sink = n + m + 1
+    row_ptr = np.concatenate(([0], n+indptr, n+indptr[-1]+np.arange(1,m+1), [n+indptr[-1]+m]))
+    to = np.concatenate((np.arange(1,n+1,dtype=np.int32),offset+indices,np.full(m,sink,np.int32)))
+    graph = sparse.csr_matrix((np.ones(len(to),dtype=np.int32),to,row_ptr),shape=(sink+1,sink+1))
+    del indices, indptr, to, row_ptr
+    matches = sparse.csgraph.maximum_flow(graph,0,sink,method="dinic").flow_value
+    return 2*int(matches)/(n+m)
+
+
+def weak_metrics(near, mask):
+    n = int(mask.sum())
+    hits = int((near & mask).sum())
+    return dict(weak_recall=hits / n if n else None, weak_pixels=n, weak_hits=hits)
 
 
 def boundary_metrics(pred, target, valid, weak, large, target_dist):
     pred = pred & valid
     near, metrics = boundary_prf(pred, target, target_dist)
-    metrics["weak_recall"] = float((near & weak).sum() / weak.sum()) if weak.any() else None
+    metrics.update(weak_metrics(near, weak & target))
     metrics["false_in_large_px"] = int((pred & large & (target_dist > TOLERANCE)).sum())
     return metrics
 
 
-def instance_metrics(pred, truth, valid):
-    """Compare positive grain IDs on the same reviewed pixels; zero predictions count as missing area."""
+class GrainOverlap(NamedTuple):
+    truth_ids: np.ndarray
+    pred_ids: np.ndarray
+    truth_area: np.ndarray
+    pred_area: np.ndarray
+    truth_index: np.ndarray
+    pred_index: np.ndarray
+    intersection: np.ndarray
+    matched: np.ndarray
+    truth_xy: np.ndarray | None
+    pred_xy: np.ndarray | None
+
+
+def grain_overlap(pred, truth, valid, *, locate=False):
+    """One sparse IoU matching for both headline F1 and individual grain errors."""
+    if pred.shape != truth.shape or truth.shape != valid.shape or truth.ndim != 2 or valid.dtype != bool:
+        raise ValueError("결정립 번호 지도와 유효 영역의 크기 및 형식을 확인하세요.")
     if not valid.any():
-        return dict(count_error=None, size_error=None, instance_f1_50=None)
+        raise ValueError("검수한 영역에 유효한 화소가 없습니다.")
     # Compress IDs before counting overlaps, so memory does not grow with max ID or the product of counts.
     tids, ti, ta = np.unique(truth[valid], return_inverse=True, return_counts=True)
     pids, pi, pa = np.unique(pred[valid], return_inverse=True, return_counts=True)
-    truth_areas, pred_areas = ta[tids != 0], pa[pids != 0]
-    ntruth, npred = len(truth_areas), len(pred_areas)
     pairs, intersection = np.unique(ti.astype(np.int64) * len(pids) + pi, return_counts=True)
     t, p = np.divmod(pairs, len(pids))
     union = ta[t] + pa[p] - intersection
     eligible = (tids[t] != 0) & (pids[p] != 0) & (2 * intersection >= union)
     graph = sparse.csr_matrix((np.ones(eligible.sum(), dtype=bool), (t[eligible], p[eligible])),
                               shape=(len(tids), len(pids)))
-    matches = int(np.count_nonzero(maximum_bipartite_matching(graph, perm_type="column") >= 0))
+    matched = maximum_bipartite_matching(graph, perm_type="column")
+    txy = pxy = None
+    if locate:
+        y, x = np.nonzero(valid)
+        def centers(idx, area):
+            return np.column_stack([np.bincount(idx, weights=v) / area for v in (x, y)])
+        txy, pxy = centers(ti, ta), centers(pi, pa)
+    return GrainOverlap(tids, pids, ta, pa, t, p, intersection, matched, txy, pxy)
+
+
+def instance_metrics(pred, truth, valid, *, overlap=None):
+    """Compare positive grain IDs on the same reviewed pixels; zero predictions count as missing area."""
+    if not valid.any() and pred.shape == truth.shape == valid.shape and valid.dtype == bool and truth.ndim == 2:
+        return dict(count_error=None, size_error=None, instance_f1_50=None)
+    o = overlap if overlap is not None else grain_overlap(pred, truth, valid)
+    truth_areas = o.truth_area[o.truth_ids != 0]
+    pred_areas = o.pred_area[o.pred_ids != 0]
+    ntruth, npred = len(truth_areas), len(pred_areas)
+    matches = int(np.count_nonzero(o.matched >= 0))
     # Both maps have the same pixel area, which cancels in the ratio of median ECDs.
     size_error = (abs(float(np.median(np.sqrt(pred_areas)) / np.median(np.sqrt(truth_areas))) - 1)
                   if ntruth and npred else None)
     return dict(count_error=abs(npred - ntruth) / ntruth if ntruth else None, size_error=size_error,
+                predicted_count=npred, reviewed_count=ntruth,
                 instance_f1_50=2 * matches / (npred + ntruth) if ntruth + npred else None)
 
 
-def topology(pred, truth, valid):
-    relevant = valid & (pred != 0) & (truth != 0)
-    if not relevant.any():
-        return None, None
-    p, t = pred[relevant].astype(np.int64), truth[relevant].astype(np.int64)
-    radix = truth.size + 1
-    pairs, counts = np.unique(t * radix + p, return_counts=True)
-    t_id, p_id = np.divmod(pairs, radix)
-    significant_t = counts >= np.maximum(4, np.bincount(t)[t_id] * 0.10)
-    significant_p = counts >= np.maximum(4, np.bincount(p)[p_id] * 0.10)
-    return (
-        int((np.bincount(t_id[significant_t]) >= 2).sum()),
-        int((np.bincount(p_id[significant_p]) >= 2).sum()),
-    )
+def pixel_area_nm2(row):
+    meta = json_read(row["path"] / "sample.json")
+    width_nm, height_nm = float(meta["px_w_nm"]), float(meta["px_h_nm"])
+    if not all(np.isfinite(x) and x > 0 for x in (width_nm, height_nm)):
+        raise ValueError(f"{row['id']}: 가로·세로 화소 크기를 확인하세요.")
+    return width_nm * height_nm
+
+
+def region_metrics(pred, truth, valid, pixel_area, *, weak=None, overlap=None):
+    if not np.isfinite(pixel_area) or pixel_area <= 0:
+        raise ValueError("화소 면적은 유한한 양수여야 합니다.")
+    if truth is None or truth.shape != valid.shape or pred.shape != valid.shape or valid.dtype != bool:
+        raise ValueError("검수 라벨, 예측 라벨과 유효 영역의 크기를 확인하세요.")
+    if not np.any(valid & (truth > 0)):
+        raise ValueError("불확실 영역과 ROI 가장자리를 제외하면 검수된 결정립이 없습니다.")
+    o = overlap if overlap is not None else grain_overlap(pred, truth, valid)
+    values = instance_metrics(pred, truth, valid, overlap=o)
+    truth_edge = label_boundaries(truth) & valid
+    pred_edge = label_boundaries(pred) & valid
+    near, boundary = boundary_prf(pred_edge, truth_edge, distances(truth_edge))
+    values["boundary_f1_2px"] = boundary["f1"]
+    values["boundary_f1_1px"] = values["final_f1_1px"] = boundary["f1_1px"]
+    values["boundary_precision_2px"] = boundary["precision"]
+    values["boundary_recall_2px"] = boundary["recall"]
+    if weak is not None:
+        if weak.shape != truth.shape:
+            raise ValueError("약한 경계 표시의 크기를 확인하세요.")
+        values.update({"final_"+k: v for k, v in weak_metrics(near, weak & truth_edge).items()})
+    for prefix, counts in (("reviewed", o.truth_area[o.truth_ids > 0]), ("predicted", o.pred_area[o.pred_ids > 0])):
+        values[prefix+"_count"] = len(counts)
+        values[prefix+"_median_ecd_nm"] = float(np.median(2*np.sqrt(counts*pixel_area/np.pi))) if len(counts) else None
+    return values
+
+
+def significant_parts(o, *, include_contained=False):
+    """At least four pixels and 10% of the parent. Optionally include wholly contained fragments."""
+    t, p = o.truth_index, o.pred_index
+    both = (o.truth_ids[t] > 0) & (o.pred_ids[p] > 0)
+    def counts(index, areas, other, other_areas):
+        substantial = 10 * o.intersection >= areas[index]
+        if include_contained:
+            # A single region covering a dozen whole grains can have no individual 10% share.
+            substantial |= o.intersection == other_areas[other]
+        mask = both & (o.intersection >= 4) & substantial
+        return np.bincount(index[mask], minlength=len(areas))
+    return counts(t, o.truth_area, p, o.pred_area), counts(p, o.pred_area, t, o.truth_area)
+
+
+def small_boundary_mask(ids, valid):
+    """Place crop centres on either side of a small grain, using training labels alone."""
+    # Pixel area is constant within a field. Its bottom area decile is also its bottom ECD decile.
+    areas = np.bincount(ids[valid].astype(np.int64))
+    positive = areas[1:][areas[1:] > 0]
+    mask = np.zeros_like(valid)
+    if len(positive) < 2 or positive.min() == positive.max():
+        return mask
+    small = np.flatnonzero((areas > 0) & (areas <= np.percentile(positive, 10)))
+    focus = np.isin(ids, small)
+    for a, b in ((np.s_[:, :-1], np.s_[:, 1:]), (np.s_[:-1, :], np.s_[1:, :])):
+        mask[a] |= (valid[a] & valid[b] & (ids[a] != ids[b]) & (ids[a] > 0) & (ids[b] > 0)
+                    & (focus[a] | focus[b]))
+    return mask
+
+
+def tune_size_limits(rows):
+    """Freeze physical cut points from reviewed tune labels before the first epoch."""
+    if not rows or any(row["split"] != "tune" for row in rows):
+        raise ValueError("크기별 검증에는 검증용(tune) 샘플만 사용할 수 있습니다.")
+    diameters = []
+    for row in rows:
+        _, valid, labels = labeled_region(row)
+        if labels is None or not valid.any():
+            raise ValueError("각 검증용(tune) 샘플에 유효한 Cu 영역과 grain 번호 지도가 필요합니다.")
+        _, areas = np.unique(labels[valid], return_counts=True)
+        diameters.append(2 * np.sqrt(areas * pixel_area_nm2(row) / np.pi))
+    return tuple(map(float, np.percentile(np.concatenate(diameters), [10, 90], method="linear")))
+
+
+def size_masks(diameters, limits):
+    low, high = limits
+    return {"small": diameters < low, "middle": (diameters >= low) & (diameters <= high),
+            "large": diameters > high}
+
+
+def topology_counts(tparts, pparts):
+    return dict(merged=int(np.count_nonzero(pparts >= 2)), over_split=int(np.count_nonzero(tparts >= 2)),
+                merge_excess=int(np.maximum(pparts - 1, 0).sum()),
+                split_excess=int(np.maximum(tparts - 1, 0).sum()))
+
+
+def topology_rates(counts, reviewed, predicted):
+    return dict(merge_excess_rate=counts["merge_excess"]/reviewed,
+                split_excess_rate=counts["split_excess"]/reviewed,
+                merged_rate=counts["merged"]/predicted if predicted else None,
+                over_split_rate=counts["over_split"]/reviewed)
+
+
+def size_counts(o, pixel_area, limits):
+    """Reuse the sparse one-to-one IoU assignment. Only keep small integer totals between fields."""
+    valid = o.truth_ids > 0
+    diameters = 2 * np.sqrt(o.truth_area[valid] * pixel_area / np.pi)
+    hit = o.matched[valid] >= 0
+    counts = topology_counts(*significant_parts(o, include_contained=True))
+    for name, mask in size_masks(diameters, limits).items():
+        counts[name] = dict(reviewed=int(mask.sum()), matched=int((mask & hit).sum()))
+    return dict(d10_nm=limits[0], d90_nm=limits[1], predicted=int((o.pred_ids > 0).sum()), **counts)
+
+
+def pool_sizes(groups):
+    limits = {(s["d10_nm"], s["d90_nm"]) for s in groups}
+    if len(limits) != 1:
+        raise ValueError("같은 검증에서 크기 구간이 서로 다릅니다.")
+    lo, hi = limits.pop()
+    result = dict(d10_nm=lo, d90_nm=hi)
+    for field in ("predicted", "merged", "over_split", "merge_excess", "split_excess"):
+        result[field] = sum(s[field] for s in groups)
+    reviewed = weight = weighted = 0
+    for name, w in SIZE_WEIGHTS.items():
+        n = sum(s[name]["reviewed"] for s in groups)
+        matched = sum(s[name]["matched"] for s in groups)
+        result[name] = dict(reviewed=n, matched=matched, recall=matched/n if n else None)
+        if n:
+            reviewed += n
+            weighted += w * (matched/n)
+            weight += w
+    if not reviewed:
+        raise ValueError("검증용(tune) 결정립이 없습니다.")
+    result.update(reviewed=reviewed, weighted_recall=weighted/weight,
+                  **topology_rates(result, reviewed, result["predicted"]))
+    return result
+
+
+def topology(pred, truth, valid, *, overlap=None):
+    if not valid.any():
+        return 0, 0
+    o = overlap if overlap is not None else grain_overlap(pred, truth, valid)
+    return tuple(int((counts >= 2).sum()) for counts in significant_parts(o))
 
 
 def reference_for(runner, row, work):
@@ -265,6 +531,9 @@ def reference_for(runner, row, work):
             by_part.setdefault(part, {"part": part})["intercept_nm"] = number
         reference["parts"] = list(by_part.values())
     reference["manual_parts"] = sorted(manual)
+    if "size_limits_nm" in row:
+        reference["size_limits_nm"] = row["size_limits_nm"]
+        reference["pixel_area_nm2"] = pixel_area_nm2(row)
     boundary_ref = None
     if labels is not None:
         target = label_boundaries(labels) & valid
@@ -321,23 +590,69 @@ def metrics_for(output, actual, reference, boundary_ref, coverage):
                 pred, target, valid, weak, large, target_dist
             ).items()})
         final = read_labels(output / "labels.u32", labels.shape)
-        result["over_split"], result["merged"] = topology(final, labels, valid)
-        result.update(instance_metrics(final, labels, valid))
+        o = grain_overlap(final, labels, valid) if valid.any() else None
+        if "size_limits_nm" in reference:
+            result["size_recall"] = size_counts(o, reference["pixel_area_nm2"], reference["size_limits_nm"])
+            for key in ("over_split", "merged"):
+                result[key] = result["size_recall"][key]
+        else:
+            result["over_split"], result["merged"] = topology(final, labels, valid, overlap=o)
+        result.update(instance_metrics(final, labels, valid, overlap=o))
     return result
 
 
 def summarize(rows):
-    result = {"images": len(rows), "dies": len({r["die"] for r in rows})}
+    result = {"images": len(rows), "dies": len({normalize(r["die"]) for r in rows})}
     keys = sorted(set().union(*(row["metrics"] for row in rows)))
+    if "size_recall" in keys:
+        keys.remove("size_recall")
+        result["size_recall"] = pool_sizes([r["metrics"]["size_recall"] for r in rows])
+    if "final_weak_pixels" in keys:
+        result["weak_pixels"] = sum(r["metrics"].get("final_weak_pixels", 0) for r in rows)
+        result["weak_hits"] = sum(r["metrics"].get("final_weak_hits", 0) for r in rows)
+        result["weak_images"] = sum(r["metrics"].get("final_weak_pixels", 0) > 0 for r in rows)
     for key in keys:
         dies = {}
         for row in rows:
             value = row["metrics"].get(key)
+            if value is not None and not np.isfinite(value):
+                raise ValueError(f"유한하지 않은 평가값입니다. ({key})")
             if value is not None:
-                dies.setdefault(row["die"], []).append(value)
+                dies.setdefault(normalize(row["die"]), []).append(value)
         result[key] = mean(mean(vals) for vals in dies.values()) if dies else None
         result[key + "_n"] = len(dies)
+        if key in ("size_error", "ecd_error", "predicted_median_ecd_nm", "count_error"):
+            measured = sum(map(len, dies.values()))
+            if measured != len(rows):
+                result[key] = None
+            if key == "size_error":
+                result["complete_size_count"] = sum(
+                    r["metrics"].get("count_error") is not None and r["metrics"].get("size_error") is not None
+                    for r in rows)
+                result.update(ecd_measured=measured, ecd_missing=len(rows)-measured,
+                              ecd_coverage=measured / len(rows),
+                              no_detection=sum(r["metrics"].get("predicted_count") == 0 for r in rows))
     return result
+
+
+def paired_ecd(before, after):
+    """Compare exactly the same samples and weight each represented Die equally."""
+    def keyed(items):
+        values = {(normalize(r["die"]), r["id"]): r["metrics"].get("size_error") for r in items}
+        if len(values) != len(items):
+            raise ValueError("ECD 비교에 중복된 샘플이 있습니다.")
+        return values
+    left, right = keyed(before), keyed(after)
+    if not left or left.keys() != right.keys():
+        raise ValueError("ECD 비교의 평가 Die와 샘플이 서로 다릅니다.")
+    common = [key for key in left if left[key] is not None and right[key] is not None]
+    def macro(values):
+        by_die = {}
+        for key in common:
+            by_die.setdefault(key[0], []).append(values[key])
+        return mean(mean(v) for v in by_die.values()) if by_die else None
+    return dict(images=len(left), common_images=len(common), common_dies=len({k[0] for k in common}),
+                complete=len(common) == len(left), before=macro(left), after=macro(right))
 
 
 def choose(results, objective):
@@ -415,7 +730,7 @@ def build_unet(torch):
     return UNet()
 
 
-def train_unet(args, train_rows, torch, model_factory=build_unet):
+def train_unet(args, train_rows, torch, model_factory=build_unet, *, validate_epoch=None):
     nn = torch.nn
 
     def load_image(row):
@@ -427,8 +742,9 @@ def train_unet(args, train_rows, torch, model_factory=build_unet):
         pad = ((0, max(0, TILE - shape[0])), (0, max(0, TILE - shape[1])))
         image = np.pad(raw, pad, mode="edge")
         target = np.pad(label_boundaries(labels), pad)
+        small = np.argwhere(small_boundary_mask(labels, valid)) if validate_epoch else ()
         valid = np.pad(valid, pad)
-        return image, target, valid, np.argwhere(target & valid), np.argwhere(valid)
+        return image, target, valid, np.argwhere(target & valid), np.argwhere(valid), small
 
     torch.manual_seed(args.seed)
     torch.backends.cudnn.benchmark = False
@@ -439,14 +755,16 @@ def train_unet(args, train_rows, torch, model_factory=build_unet):
     optimizer = torch.optim.AdamW(model.parameters(), lr=0.001)
     bce = nn.BCEWithLogitsLoss(reduction="none", pos_weight=torch.tensor(8.0, device=device))
     images = [load_image(row) for row in train_rows]
-    if not any(len(edges) for _, _, _, edges, _ in images):
+    if not any(len(edges) for _, _, _, edges, _, _ in images):
         raise ValueError("Training requires at least one labeled boundary")
-    if any(not len(roi) for _, _, _, _, roi in images):
+    if any(not len(roi) for _, _, _, _, roi, _ in images):
         raise ValueError("A training image contains no scoreable pixels")
 
-    def patch(index, focused):
-        image, target, valid, edges, roi = images[index]
-        points = edges if focused and len(edges) else roi
+    def patch(index, slot):
+        image, target, valid, edges, roi, small = images[index]
+        points = edges if slot % 4 != 0 and len(edges) else roi
+        if slot % 4 == 1 and len(small):
+            points = small
         c = points[int(rng.integers(len(points)))] + rng.integers(-20, 21, size=2)
         y, x = np.clip(c - TILE // 2, 0, np.array(image.shape) - TILE)
         result = np.stack([a[y:y + TILE, x:x + TILE] for a in (image, target, valid)]).astype(np.float32)
@@ -457,15 +775,18 @@ def train_unet(args, train_rows, torch, model_factory=build_unet):
         result[0] = np.clip((result[0] - 127.5) * rng.uniform(0.9, 1.1) + 127.5 + rng.uniform(-8, 8), 0, 255) / 255
         return result
 
-    history = []
+    history, validations = [], []
+    best, weights = None, None
     for epoch in range(args.epochs):
         model.train()
-        order = rng.permutation(np.repeat(np.arange(len(images)), 8))
+        order = rng.permutation(len(images) * 8) if validate_epoch else rng.permutation(np.repeat(np.arange(len(images)), 8))
         running = torch.zeros((), device=device)
         batches = 0
         for start in range(0, len(order), args.batch):
             batch = order[start:start + args.batch]
-            pixels = torch.from_numpy(np.stack([patch(i, j % 4 != 0) for j, i in enumerate(batch)])).to(device)
+            patches = ([patch(i // 8, i % 8) for i in batch] if validate_epoch else
+                       [patch(i, j) for j, i in enumerate(batch)])
+            pixels = torch.from_numpy(np.stack(patches)).to(device)
             image, target, valid = pixels.split(1, dim=1)
             optimizer.zero_grad(set_to_none=True)
             logits = model(image)
@@ -482,10 +803,22 @@ def train_unet(args, train_rows, torch, model_factory=build_unet):
             raise RuntimeError("Nonfinite training loss")
         history.append(average)
         print(f"U-Net epoch {epoch + 1:02d}/{args.epochs} loss {average:.4f}", flush=True)
-    save_checkpoint(torch, {
-        "state_dict": model.state_dict(), "seed": args.seed, "epochs": args.epochs,
-        "tile": TILE, "loss": history, "torch_version": str(torch.__version__),
-    }, args.run / "unet.pt")
+        if validate_epoch is not None:
+            with torch.inference_mode():
+                item = dict(epoch=epoch+1, **validate_epoch(model.eval()))
+            validations.append(item)
+            if item["mean_count_size_error"] is not None and (best is None or selection_rank(item) > selection_rank(best)):
+                best = item
+                weights = {key: tensor.detach().cpu().clone() for key, tensor in model.state_dict().items()}
+    checkpoint = dict(seed=args.seed, epochs=args.epochs, tile=TILE, loss=history, torch_version=str(torch.__version__))
+    if validate_epoch is not None:
+        if best is None:
+            raise ValueError("모든 epoch에서 검증 개수 또는 ECD가 누락되어 가중치를 선정하지 않았습니다.")
+        model.load_state_dict(weights, strict=True)
+        checkpoint.update(best_epoch=best["epoch"], validation_history=validations, selection_criterion=COMPANY_SELECTION,
+                          threshold=best["threshold"])
+        return model.eval(), checkpoint
+    save_checkpoint(torch, dict(state_dict=model.state_dict(), **checkpoint), args.run / "unet.pt")
     return model.eval(), history
 
 
@@ -637,7 +970,7 @@ def finish(args, data_source, rows):
     print(args.run / "report.json", flush=True)
 
 
-def unpack_reviewed_zip(archive, destination, *, include_test=True):
+def unpack_reviewed_zip(archive, destination, *, include_test=True, include_development=True, registry=None):
     """Read only the known sample files. Never use archive paths as filesystem destinations."""
     names = {"image.pgm", "roi.pgm", "labels.u32", "sample.json", "manifest-entry.json",
              "uncertain.pgm", "weak.pgm", "voids.pgm"}
@@ -667,6 +1000,7 @@ def unpack_reviewed_zip(archive, destination, *, include_test=True):
         if manifest_data is not None and (set(groups)!=index.keys() or len(index)!=len(manifest_data["samples"])):
             raise ValueError("데이터셋 목록과 샘플이 일치하지 않습니다.")
         result = []
+        registry = registry or SampleRegistry()
         for i,(folder,members) in enumerate(groups.items()):
             if not required.issubset(members):
                 raise ValueError("학습 ZIP에 원본, ROI, grain 라벨 또는 검토 기록이 없습니다.")
@@ -680,21 +1014,27 @@ def unpack_reviewed_zip(archive, destination, *, include_test=True):
                     raise ValueError(f"학습 샘플의 {name} 형식 또는 크기를 확인하세요.")
             row = json.loads(z.read(members["manifest-entry.json"]))
             meta = json.loads(z.read(members["sample.json"]))
+            registry.add(row, meta)
             if meta.get("reviewed") is not True or not row.get("original") or row["original"] != meta.get("original_sha256"):
                 raise ValueError("사람이 확정한 원본과 라벨이 필요합니다.")
             if index and (row != index[folder] or manifest_data["source"]!=meta["source"]):
                 raise ValueError("샘플의 출처 또는 분할이 데이터셋 목록과 다릅니다.")
-            # Training needs test identities for split checks but never opens its pixels or labels.
-            if include_test or row["split"] != "test":
-                for name, member in members.items():
-                    with z.open(member) as src, (out / name).open("xb") as dst:
-                        shutil.copyfileobj(src, dst)
+            for field in ("source_sha256", "field", "doi", "image_pixels_sha256"):
+                if meta.get(field):
+                    row[field] = meta[field]
+            # Check identities across all roles, and extract only the pixels required by this operation.
+            pixels = include_test if row["split"] == "test" else include_development
+            for name, member in members.items():
+                if not pixels and name != "sample.json":
+                    continue
+                with z.open(member) as src, (out / name).open("xb") as dst:
+                    shutil.copyfileobj(src, dst)
             row["dir"] = out.name
             result.append((meta["source"],row))
     return result
 
 
-def read_existing_patches(archive):
+def read_existing_patches(archive, *, bundled=False):
     """Load the train split of the published centerline patch ZIP as extra training data.
 
     Only dataset/manifest.json and the shards it names are read, without extracting files.
@@ -702,9 +1042,17 @@ def read_existing_patches(archive):
     """
     digest = hashlib.sha256()
     with archive.open("rb") as handle:
-        for block in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(block)
-    with zipfile.ZipFile(archive) as z:
+        source = archive
+        if bundled:
+            payload = handle.read(4 << 20)
+            digest.update(payload)
+            if digest.hexdigest() != PUBLIC_CU_SHA256:
+                raise ValueError("배포한 공개 구리 학습 ZIP과 SHA-256이 다릅니다. 0.4.32 원본을 확인하세요.")
+            source = io.BytesIO(payload)
+        else:
+            for block in iter(lambda: handle.read(1 << 20), b""):
+                digest.update(block)
+    with zipfile.ZipFile(source) as z:
         members = {member.filename: member for member in z.infolist()}
         listing = members.get("dataset/manifest.json")
         if listing is None or listing.file_size > 64 * 1024 * 1024:
@@ -712,7 +1060,11 @@ def read_existing_patches(archive):
         data = json.loads(z.read(listing))
         if data.get("format") != EXISTING_FORMAT or data.get("patch_size") != 32 or data.get("context_size") != 96:
             raise ValueError("기존 학습 데이터의 형식(32 px 라벨 · 96 px 주변 영상)을 확인하세요.")
-        rows = [row for row in data["samples"] if row["split"] == "train"]
+        all_rows = list(add900_rows(data))
+        archive_lineage = lineage(all_rows)
+        from grain_splits import INDEX
+        merge(json_read(INDEX)["add900"], archive_lineage)
+        rows = [row for row in all_rows if row["split"] == "train"]
         if not rows:
             raise ValueError("기존 학습 데이터에 train 샘플이 없습니다.")
         by_shard = {}
@@ -738,24 +1090,109 @@ def read_existing_patches(archive):
     groups = {}
     for row in rows:
         groups[row["group"]] = groups.get(row["group"], 0) + 1
-    summary = {"file": archive.name, "sha256": digest.hexdigest(), "train_count": len(rows), "groups": groups}
+    summary = {"file": archive.name, "sha256": digest.hexdigest(), "train_count": len(rows), "groups": groups,
+               "split_lineage": archive_lineage}
+    if data.get("version") == "public-cu-0.4.32":
+        if (any(s["split"] != "train" for s in all_rows) or np.any(labels[:, 0] > labels[:, 1]) or
+                np.any(labels[:, 2] > labels[:, 0]) or not labels[:, 0].any()):
+            raise ValueError("공개 구리 경계 자료의 학습 분할, 유효 영역과 약한 경계 표시를 확인하세요.")
+        summary["version"] = data["version"]
     return (images, labels), summary
 
 
 def prepare_validation(args, rows):
+    limits = tune_size_limits(rows)
     prepared = []
     for i, row in enumerate(rows):
         work = args.run / f"validation-{i}"
         run_rust(args.runner, "prepare", row["path"], work)
-        prepared.append((row, work))
+        prepared.append(({**row, "size_limits_nm": limits}, work))
         print(f"검증 자료 전처리 {i + 1}/{len(rows)}", flush=True)
     return prepared
 
 
-def validate_window(args, prepared, scorer, before_threshold, calibrated=False, *, select_epoch=False):
+def pair_sample(row, work, probability, panel=None, *, links=None, unrefined=None):
+    """Use only raw input and ROI for prediction. Apply the review mask to scoring afterwards."""
+    from r3_pair import segment
+    if row["split"] != "tune":
+        raise ValueError("R3 검증은 검증용(tune) 샘플만 사용할 수 있습니다.")
+    roi, valid, truth = labeled_region(row)
+    raw = read_gray(row["path"] / "image.pgm")
+    pred = segment(probability, raw, roi)
+    weak = optional_mask(row["path"] / "weak.pgm", roi.shape)
+    area = pixel_area_nm2(row)
+
+    def score(labels):
+        o = grain_overlap(labels, truth, valid)
+        values = region_metrics(labels, truth, valid, area, weak=weak, overlap=o)
+        values["final_f1"] = values["boundary_f1_2px"]
+        if "size_limits_nm" in row:
+            values["size_recall"] = size_counts(o, area, row["size_limits_nm"])
+        return {"id": row["id"], "die": row["die"], "metrics": values}
+
+    trace = {"route": "standard"}
+    if links is not None:
+        from grain_links import refine
+        if unrefined is not None:
+            unrefined.append(score(pred))
+        pred = refine(links, pred, raw, contrast=read_gray(work/"contrast.pgm"), trace=trace)
+    if panel:
+        for name, labels in (("truth", truth), (panel, pred)):
+            folder = work / name
+            folder.mkdir(exist_ok=True)
+            Image.fromarray((label_boundaries(labels) & valid).astype(np.uint8) * 255).save(folder / "final.pgm")
+    return {**score(pred), "inference": trace}
+
+
+def pair_pass(checks, scorer, preview, name, links=None):
+    return [pair_sample(row, work, scorer(read_gray(work / "contrast.pgm")), name if work == preview else None,
+                        links=links) for row, work in checks]
+
+
+def compare_epoch_choices(history, best_epoch):
+    """Rank S5 independently, then assess its chosen epoch on the same R3 metric scale."""
+    chosen = next(item for item in history if item["epoch"] == best_epoch)
+    eligible = [item for item in history if item["s5"]["mean_count_size_error"] is not None]
+    other = max(eligible, key=lambda item: selection_rank(item["s5"]), default=None)
+    error = chosen["mean_count_size_error"]
+    previous = max(history, key=error_rank)
+    loss = chosen.get("selection_loss")
+    other_loss = other.get("selection_loss") if other else None
+    other_error = other["mean_count_size_error"] if other else None
+    return {"r3_best_epoch": best_epoch, "s5_best_epoch": other["epoch"] if other else None,
+            "error_only_best_epoch": previous["epoch"],
+            "r3_loss_at_r3_best": loss, "r3_loss_at_s5_best": other_loss,
+            "r3_loss_reduction": other_loss - loss if loss is not None and other_loss is not None else None,
+            "r3_error_at_r3_best": error, "r3_error_at_s5_best": other_error,
+            "r3_error_reduction": other_error - error if other_error is not None else None,
+            "s5_best_is_r3_optimal": (selection_rank(other) == selection_rank(chosen)
+                                      if other_error is not None else None)}
+
+
+def pair_result(run, checks, scorer, baseline, preview, checkpoint, links=None):
+    row, work = preview
+    trained = pair_pass(checks, scorer, work, "trained", links)
+    methods = {"before": summarize(baseline), "trained": summarize(trained)}
+    history, best = checkpoint["validation_history"], checkpoint["best_epoch"]
+    selected = next(item for item in history if item["epoch"] == best)
+    if any(selected[k] != v for k, v in selection_metrics(methods["trained"]).items()):
+        raise ValueError("복원한 R3 가중치의 검증 점수가 선택한 epoch과 다릅니다. 저장을 중단합니다.")
+    panels = ["truth", "before", "trained"]
+    overlay(work, row, panels)
+    shutil.copyfile(work / "overlay.png", run / "validation-overlay.png")
+    return {"count": len(checks), "dies": methods["trained"]["dies"], "methods": methods,
+            "paired_ecd": paired_ecd(baseline, trained), "postprocessing": PAIR_MODE,
+            "threshold": None, "before_threshold": None, "pair_threshold": selected["pair_threshold"],
+            "pair_refinement": checkpoint.get("pair_refinement", "none"),
+            "selection_criterion": PAIR_SELECTION, "epoch_comparison": compare_epoch_choices(history, best),
+            "overlay": panels, "overlay_sample": row["id"]}
+
+
+def validate_window(args, prepared, scorer, before_threshold, calibrated=False, *, select_epoch=False,
+                    pair_threshold=None, links=None):
     """Keep full-resolution predictions and ground truth for one validation image at a time."""
     print("검증 점수 계산 중", flush=True)
-    canny, baseline = [], []
+    canny, baseline, pair_rows, unrefined = [], [], [], []
     thresholds = sorted(set(VALIDATION_THRESHOLDS) | ({before_threshold} if before_threshold is not None else set()))
     def token(t):
         # Keep old panel names and preserve the exact value of a user checkpoint's additional cutoff.
@@ -763,6 +1200,8 @@ def validate_window(args, prepared, scorer, before_threshold, calibrated=False, 
     scores = {t: [] for t in thresholds}
     for row, work in prepared:
         score = scorer(read_gray(work / "contrast.pgm"))
+        if pair_threshold is not None:
+            pair_rows.append(pair_sample(row, work, score, links=links, unrefined=unrefined))
         reference = reference_for(args.runner, row, work)
         if calibrated and (reference[1] is None or not reference[1][1].any()):
             raise ValueError("각 검증용(tune) 샘플에 유효한 Cu 영역과 grain 번호 지도가 필요합니다.")
@@ -774,20 +1213,33 @@ def validate_window(args, prepared, scorer, before_threshold, calibrated=False, 
             scores[t].append(nn_score(args, row, work, "trained-" + token(t), t, score, reference, calibrated))
         del score, reference
     by_threshold = {t: summarize(items) for t, items in scores.items()}
-    for t, items in scores.items():
-        by_threshold[t]["complete_size_count"] = sum(
-            r["metrics"].get("count_error") is not None and r["metrics"].get("size_error") is not None
-            for r in items)
     # Ties keep the threshold closest to the starting DS U-Net threshold (0.5 for a model trained from scratch).
     centre = before_threshold if before_threshold is not None else 0.5
     def rank(t):
-        if calibrated:
-            return (*selection_rank(selection_metrics(by_threshold[t])), -abs(t - centre))
-        f1 = by_threshold[t].get("final_f1")
-        return (f1 if f1 is not None else -1.0, -abs(t - centre))
+        return (*selection_rank(selection_metrics(by_threshold[t])), -abs(t - centre))
     selected = max(thresholds, key=rank)
     if select_epoch:
-        return selected, selection_metrics(by_threshold[selected])
+        s5 = {"threshold": selected, **selection_metrics(by_threshold[selected]),
+              "postprocessing": "runner-default-S5", "selection_criterion": COMPANY_SELECTION}
+        if pair_threshold is not None:
+            metrics = selection_metrics(summarize(pair_rows))
+            policy = "none"
+            diagnostics = {}
+            if unrefined:
+                from grain_links import POLICY
+                original = selection_metrics(summarize(unrefined))
+                # Choose a single mode across all tune fields. Never switch per image using its labels.
+                if selection_rank(metrics) > selection_rank(original):
+                    policy = POLICY
+                    diagnostics["without_refinement"] = original
+                else:
+                    diagnostics["with_refinement"] = metrics
+                    metrics = original
+            routes = [s["inference"]["route"] for s in pair_rows]
+            diagnostics["refinement_routes"] = {key: routes.count(key) for key in sorted(set(routes))}
+            return {"pair_threshold": pair_threshold, "pair_refinement": policy, **metrics, **diagnostics,
+                    "postprocessing": PAIR_MODE, "selection_criterion": PAIR_SELECTION, "s5": s5}
+        return s5
     methods = {"canny": summarize(canny), "trained": by_threshold[selected]}
     panels = ["truth", "canny-40", "trained-" + token(selected)]
     if before_threshold is not None:
@@ -798,8 +1250,9 @@ def validate_window(args, prepared, scorer, before_threshold, calibrated=False, 
     overlay(work, row, panels)
     shutil.copyfile(work / "overlay.png", args.run / "validation-overlay.png")
     return {"count": len(prepared), "dies": len({row["die"] for row, _ in prepared}), "threshold": selected,
+            "paired_ecd": paired_ecd(baseline or canny, scores[selected]),
             "before_threshold": before_threshold, "methods": methods, "postprocessing": "runner-default-S5",
-            "selection_criterion": COMPANY_SELECTION if calibrated else "maximize tune final_f1",
+            "selection_criterion": COMPANY_SELECTION,
             "thresholds": {token(t): by_threshold[t] for t in thresholds},
             "overlay": panels, "overlay_sample": row["id"]}
 
@@ -816,8 +1269,9 @@ def train_from_window(args):
         entries, sources = [], set()
         archives = ([Path(request["archive"])] if "archive" in request else
                     [args.run / f"input-{i}.zip" for i in range(request["zip_count"])])
+        registry = SampleRegistry()
         for i, archive in enumerate(archives):
-            for source, row in unpack_reviewed_zip(archive, args.run / f"sample-{i}", include_test=False):
+            for source, row in unpack_reviewed_zip(archive, args.run / f"sample-{i}", include_test=False, registry=registry):
                 sources.add(source)
                 entries.append(row)
         if len(sources) != 1:
@@ -829,14 +1283,29 @@ def train_from_window(args):
     validation = [row for row in rows if row["split"] == "tune"]
     if not training:
         raise ValueError("학습용(train)으로 저장한 샘플이 한 개 이상 필요합니다.")
-    if args.ds_checkpoint and not validation:
-        raise ValueError("선택한 체크포인트의 최적 epoch을 결정할 검증용(tune) 샘플이 필요합니다.")
-    existing, existing_summary = (read_existing_patches(args.existing_dataset) if args.existing_dataset
+    if not validation:
+        raise ValueError("훈련과 독립된 검증용(tune) 샘플이 필요합니다.")
+    if args.existing_dataset and not (args.ds_checkpoint or (args.ds_base and args.ds_head)):
+        raise ValueError("기존 학습자료는 DS 또는 ConvNeXt 전이학습에서만 지원합니다.")
+    existing, existing_summary = (read_existing_patches(args.existing_dataset, bundled=request.get("public_cu", False))
+                                  if args.existing_dataset
                                   else (None, None))
+    split_history = merge(lineage(rows), existing_summary.pop("split_lineage") if existing_summary else {})
     gpu = torch.cuda.get_device_name(0)
     print(f"{gpu} · 훈련 {len(training)}개 · 검증 {len(validation)}개 · {args.epochs} epochs", flush=True)
     if existing_summary:
-        print(f"기존 학습 데이터 {existing_summary['train_count']}개를 훈련에만 함께 사용합니다", flush=True)
+        draws = len(training) * 8
+        if existing_summary.get("version") == "public-cu-0.4.32":
+            draws = min(len(training) * 2, existing_summary["train_count"])
+        existing_summary["draws_per_epoch"] = draws
+        print(f"기존 자료 {existing_summary['train_count']}개 중 매 epoch {draws}개를 훈련에만 사용합니다.", flush=True)
+    initial = None
+    if args.ds_checkpoint:
+        from grain_annotation import trained_model
+        initial = trained_model(args.ds_checkpoint, "cuda", fingerprint=True)
+        model = initial[0]
+        split_history = merge(model.split_lineage, split_history)
+        check_held_out(model, [r for r in rows if r["split"] == "test"])
     prepared = []
     for i, row in enumerate(training):
         # Output paths are independent of filenames or IDs in a user-provided manifest.
@@ -845,15 +1314,17 @@ def train_from_window(args):
         prepared.append(item)
         print(f"전처리 {i + 1}/{len(training)}", flush=True)
     checks = prepare_validation(args, validation)
-    before = None
+    before = pair_threshold = None
     if args.ds_checkpoint or (args.ds_base and args.ds_head):
         import sys
         sys.path.insert(0,str(Path(__file__).resolve().parent))
         from grain_annotation import boundary_mask, boundary_scores, starting_model, trained_model, train as train_ds
-        if args.ds_checkpoint:
-            model, before = trained_model(args.ds_checkpoint, "cuda", fingerprint=True)
+        if initial is not None:
+            model, before = initial
+            del initial
         else:
             model, before = starting_model(args.ds_base, args.ds_head)
+        model.split_lineage = split_history
         identities = getattr(model, "development_identity_sha256", None) or {}
         def identity_list(key, values):
             return sorted(set(identities.get(key, ())) |
@@ -863,39 +1334,59 @@ def train_from_window(args):
             "dies": identity_list("dies", (r["die"] for r in development)),
             "originals": identity_list("originals", (r.get("original", r["die"]) for r in development)),
         }
-        for row, work in checks:
-            roi = read_gray(row["path"] / "roi.pgm") != 0
-            mask = boundary_mask(model, read_gray(work / "contrast.pgm"), roi, before)
-            Image.fromarray(mask.astype(np.uint8) * 255).save(work / "before-input.pgm")
-            del mask, roi
+        if getattr(model, "pair_compatible", False):
+            from r3_pair import default_model
+            pair_threshold = default_model()["pair_threshold"]
+            print(f"R3 DS 영역 쌍 병합 {pair_threshold:g} 고정 · S5는 epoch 비교용", flush=True)
+            preview = max(checks, key=lambda item: np.count_nonzero(read_gray(item[0]["path"] / "roi.pgm")))
+            baseline = pair_pass(checks, lambda gray: boundary_scores(model, gray), preview[1], "before",
+                                 getattr(model, "grain_links", None))
+        else:
+            for row, work in checks:
+                roi = read_gray(row["path"] / "roi.pgm") != 0
+                mask = boundary_mask(model, read_gray(work / "contrast.pgm"), roi, before)
+                Image.fromarray(mask.astype(np.uint8) * 255).save(work / "before-input.pgm")
+                del mask, roi
         def select_epoch(net):
             return validate_window(args, checks, lambda gray: boundary_scores(net, gray), before,
-                                   calibrated=True, select_epoch=True)
-        model, loss = train_ds(args, prepared, args.ds_base, args.ds_head, starting=(model, before),
-                               existing=existing, validate_epoch=select_epoch if checks else None)
-        # Validation scores the trained model exactly as the analyzer's DS U-Net edge step does.
+                                   calibrated=True, select_epoch=True, pair_threshold=pair_threshold,
+                                   links=getattr(net, "grain_links", None))
+        model, checkpoint = train_ds(args, prepared, args.ds_base, args.ds_head, starting=(model, before),
+                                     existing=existing, validate_epoch=select_epoch, supplement=existing_summary)
+        loss = checkpoint["loss"]
         scorer = lambda gray: boundary_scores(model, gray)
         calibrated = True
         architecture = "ConvNeXt-T U-Net" if getattr(model, "encoder_name", None) == "convnext_tiny" else "DS U-Net"
     else:
-        model, loss = train_unet(args, prepared, torch)
+        def select_unet(net):
+            return validate_window(args, checks, lambda gray: probability(net, gray, torch), None,
+                                   select_epoch=True)
+        model, checkpoint = train_unet(args, prepared, torch, validate_epoch=select_unet)
+        loss = checkpoint["loss"]
         scorer = lambda gray: probability(model, gray, torch)
         calibrated = False
         architecture = "U-Net"
-    result = validate_window(args, checks, scorer, before, calibrated) if checks else None
-    del scorer, model
-    checkpoint = torch.load(args.run / "unet.pt", weights_only=True, map_location="cpu")
-    if result:
-        # Keep the before/after comparison with the portable weights even when the run folder is unavailable.
-        checkpoint["validation"] = {key: result[key] for key in
-                                    ("count", "dies", "before_threshold", "threshold", "postprocessing",
-                                     "selection_criterion", "methods")}
+    if pair_threshold is not None:
+        result = pair_result(args.run, checks, scorer, baseline, preview, checkpoint, getattr(model, "grain_links", None))
+        checkpoint["pair_threshold"] = pair_threshold
+    else:
+        result = validate_window(args, checks, scorer, before, calibrated)
+        selected = checkpoint["validation_history"][checkpoint["best_epoch"]-1]
+        restored = selection_metrics(result["methods"]["trained"])
+        if selected["threshold"] != result["threshold"] or any(selected[k] != v for k, v in restored.items()):
+            raise ValueError("복원한 S5 가중치의 검증 점수가 선택한 epoch과 다릅니다. 저장을 중단합니다.")
         checkpoint["threshold"] = result["threshold"]
-        with args.runner.open("rb") as runner_file:
-            checkpoint["preprocessing_runner_sha256"] = hashlib.file_digest(runner_file, "sha256").hexdigest()
-        save_checkpoint(torch, checkpoint, args.run / "unet.pt")
+    checkpoint["state_dict"] = model.cpu().state_dict()
+    del scorer, model
+    checkpoint["split_lineage"] = split_history
+    checkpoint["validation"] = {k: v for k, v in result.items() if k not in ("thresholds", "overlay", "overlay_sample")}
+    with args.runner.open("rb") as runner_file:
+        checkpoint["preprocessing_runner_sha256"] = hashlib.file_digest(runner_file, "sha256").hexdigest()
+    save_checkpoint(torch, checkpoint, args.run / "unet.pt")
     json_write(args.run / "training-result.json", {"model": "unet.pt", "architecture":architecture, "source": source, "gpu": gpu,
                "best_epoch": checkpoint.get("best_epoch"), "validation_history": checkpoint.get("validation_history", []),
+               "pair_refinement": checkpoint.get("pair_refinement"), "link_loss": checkpoint.get("link_loss"),
+               "texture_limits": checkpoint.get("texture_limits"),
                "selection_criterion": checkpoint.get("selection_criterion"),
                "starting_checkpoint_sha256": checkpoint.get("starting_checkpoint_sha256"),
                "checkpoint_architecture": checkpoint.get("architecture"), "preprocessing": checkpoint.get("preprocessing"),

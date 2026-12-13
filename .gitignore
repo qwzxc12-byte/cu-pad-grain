@@ -1,4 +1,6 @@
 /target/
+/dist/python-base/
+/dist/python-env/
 **/*.rs.bk
 __pycache__/
 *.pyc

@@ -71,6 +71,12 @@ impl TrainingImage {
 
     pub fn reference(&self) -> String { format!("raw-{}",self.fingerprint) }
 
+    // Use the full decoded field, before cropping, to recognise lossless re-exports.
+    fn pixel_identity(&self) -> String {
+        let hash = pg_input::sha256_hex(&self.gray.data);
+        pg_input::sha256_hex(format!("gray8/{}/{}/{hash}", self.gray.w, self.gray.h).as_bytes())
+    }
+
     pub fn descriptor(&self) -> Value {
         Obj::new().put("ref",self.reference()).put("file_name",&self.filename)
             .put("width",self.gray.w).put("height",self.gray.h).put("manual",true)
@@ -109,6 +115,7 @@ impl TrainingImage {
         let meta = Obj::new().put("revision", &self.revision)
             .put("manual",self.analysis.is_none()).put("px_w_nm",self.scale.0).put("px_h_nm",self.scale.1)
             .put("original_sha256", &self.fingerprint)
+            .put("image_pixels_sha256", self.pixel_identity())
             .put("condition", &self.condition).put("synthetic", self.synthetic)
             .build().to_json();
         let mut data = Vec::with_capacity(4 + meta.len() + crop.w * crop.h * 5);
@@ -144,8 +151,8 @@ impl TrainingImage {
         let agent_assisted = header.get("agent_assisted").and_then(Value::as_bool).unwrap_or(false);
         let cnn_seen = header.get("cnn_seen").and_then(Value::as_bool).unwrap_or(false);
         let cnn_applied = header.get("cnn_applied").and_then(Value::as_bool).unwrap_or(false);
-        if (agent_assisted || cnn_seen || cnn_applied) && split == "test" {
-            return Err(SessionError::bad_request("CNN이나 에이전트의 도움을 받은 영역은 학습 또는 조정용으로 저장하세요."));
+        if (agent_assisted || cnn_seen || cnn_applied || self.analysis.is_some()) && split == "test" {
+            return Err(SessionError::bad_request("최종 평가에는 원본에서 초안 없이 직접 그린 라벨이 필요합니다."));
         }
         if die.is_empty() || die.len() > 256 || !matches!(split, "train" | "tune" | "test")
             || header.get("reviewed").and_then(Value::as_bool) != Some(true) {
@@ -219,6 +226,7 @@ impl TrainingImage {
         let origin = if cnn_applied { "human_reviewed_ds_unet" } else if agent_assisted { "human_reviewed_agent" }
             else if self.analysis.is_none() { "human_manual" } else { "human_reviewed_s5" };
         let metadata = Obj::new().put("source", source).put("file_name", &self.filename)
+            .put("image_pixels_sha256", self.pixel_identity())
             .put("original_sha256", &self.fingerprint).put("image_size", vec![self.gray.w, self.gray.h])
             .put("crop_xywh", bounds.to_vec()).put("reviewed", true)
             .put("label_origin",origin).put("cnn_preview_seen",cnn_seen).put("agent_assisted",agent_assisted)

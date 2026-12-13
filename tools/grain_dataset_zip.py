@@ -5,7 +5,11 @@ import shutil
 import sys
 import zipfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from grain_splits import SampleRegistry
+
 def bundle(work):
+    registry = SampleRegistry()
     entries, sources, ids, dies, originals = [], set(), set(), {}, {}
     required = {"image.pgm","roi.pgm","labels.u32","sample.json","manifest-entry.json"}
     allowed = required | {"weak.pgm","uncertain.pgm","voids.pgm"}
@@ -27,6 +31,7 @@ def bundle(work):
                         raise ValueError("샘플 메타데이터가 너무 큽니다.")
                     return json.loads(archive.read(members[name]))
                 row, meta = read_meta("manifest-entry.json"),read_meta("sample.json")
+                registry.add(row, meta)
                 sid, split = row["id"], row["split"]
                 if (not sid or sid in ids or roots != {sid} or not all(c.isascii() and (c.isalnum() or c in "-_") for c in sid)
                         or split not in {"train","tune","test"} or meta.get("reviewed") is not True
