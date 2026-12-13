@@ -21,13 +21,14 @@ from grain_assessment_report import write_html
 from grain_assessment import GRAIN_FIELDS, METHODS, field_details, finalize, per_die_rows, write_csv
 
 from grain_links import POLICY as LINK_POLICY
+import grain_cu
 from grain_annotation import boundary_mask, boundary_scores, trained_model
 from grain_nn import (region_metrics as metrics, pixel_area_nm2, json_read, label_boundaries,
                       labeled_region, optional_mask, read_gray, read_labels, run_rust,
                       unpack_reviewed_zip, validate_manifest)
 
 
-VERSION = "0.4.32"
+VERSION = "0.4.33"
 
 
 def reviewed_dataset(path, scratch, *, sample_set=False):
@@ -211,12 +212,13 @@ def load_checked_models(args, test, report):
             raise ValueError(f"{label} 모델 · {detail}") from exc
         if args.mode == "pair" and not model.pair_compatible:
             raise ValueError(f"{label} 모델 · R3 DS 또는 이어 학습한 호환 DS가 필요합니다. 다른 구조는 S5를 선택하세요.")
+        links = getattr(model, "grain_links", None) if args.mode == "pair" else None
+        policy = grain_cu.POLICY if grain_cu.is_cu(links) else LINK_POLICY if links is not None else "none"
         report["checkpoints"][name] = {
             "file": getattr(args, name+"_name", None) or path.name,
             "sha256": model.starting_checkpoint_sha256, "pair_compatible": model.pair_compatible,
-            "pair_refinement": (LINK_POLICY if args.mode == "pair" and hasattr(model, "grain_links") else "none"),
-            "texture_limits": (model.grain_links.reference.profile if args.mode == "pair" and
-                               hasattr(model, "grain_links") else None),
+            "pair_refinement": policy,
+            "texture_limits": links.reference.profile if policy == LINK_POLICY else None,
             "checkpoint_development_ids_checked": verified, "s5_threshold": cutoff if args.mode == "s5" else None}
         models[name] = model, cutoff
     return models
@@ -291,6 +293,7 @@ def evaluate(args, scratch):
                 file = save_panels(row["work"], scratch, index, name, raw, truth, pred, valid, positions, weak)
                 results.append({"method": name, "die": row["die"], "sample": row["id"], "index": index,
                                 "inference_route": trace["route"], "texture": trace.get("texture"),
+                                "affinity_score": trace.get("affinity_score"),
                                 "weak_map": "weak/"+file if value["final_weak_pixels"] else None,
                                 "overlay": "overlays/"+file, "error_map": "errors/"+file,
                                 "ecd_status": "measured" if value["size_error"] is not None else "no_detection", **value})

@@ -21,7 +21,10 @@ export function saveBoundaryPlan(api, draft) {
     });
 }
 
+export const FINAL_CU = "cu-grain-0.4.33-final.pt";
+
 export function checkpointLabel(id) {
+    if (id === FINAL_CU) return "Cu grain 0.4.33 · 최종 학습 모델";
     if (id === "r3-ds384.pt") return "R3 DS 384 · 배포 기준";
     if (id === "r3-convnext384.pt") return "R3 ConvNeXt 384 · 비교용";
     const imported = /^local\/([0-9a-f]{64})--(.+)$/u.exec(id);
@@ -34,36 +37,46 @@ function settingsFields(ui, config, key, onEdit = () => {}) {
     const method = ui.select({
         label: "경계 검출 방법", options: config.choices, value: initial.method,
         onChange(value) {
-            updateFiles(files, value === "r3_ds_pair" ? "r3-ds384.pt" : checkpoint.get());
-            describe(value); method.setError(""); onEdit();
+            const active = checkpoint.get();
+            if (active) remembered.set(currentMethod, active);
+            currentMethod = value;
+            updateFiles(files, remembered.get(value));
+            method.setError(""); onEdit();
         }
     });
     method.select.setAttribute("aria-describedby", method.select.getAttribute("aria-describedby") + " " + hint.id);
     method.el.append(hint);
     let files = config.checkpoint_files || [];
-    let picked = null;
+    const pickedByMethod = new Map();
     const pending = "@selected";
+    let currentMethod = initial.method;
+    const remembered = new Map();
+    if (initial.checkpoint) remembered.set(initial.method, initial.checkpoint);
     const checkpoint = ui.select({
         label: "가중치 파일", options: [],
-        hint: "배포 가중치를 고르거나 PC에서 .pt 파일을 여세요. 적용한 파일은 다음 실행에도 목록에 표시됩니다.",
-        onChange: onEdit
+        hint: "배포 모델을 고르거나 PC의 .pt 파일을 여세요. 적용한 파일은 다음 실행에도 목록에 표시됩니다.",
+        onChange() { describe(currentMethod); onEdit(); }
     });
     function updateFiles(nextFiles, value) {
         files = nextFiles;
-        const pair = method.get() === "r3_ds_pair";
+        const pair = currentMethod === "r3_ds_pair";
         const choices = pair
             ? files.filter(name => !["r3-convnext384.pt", "add900-e17.pt", "label192-real109.pt", "paper-unet.pt"].includes(name))
-            : files;
+            : files.filter(name => name !== FINAL_CU);
         const options = choices.map(name => ({ value: name, label: checkpointLabel(name) }));
+        const picked = pickedByMethod.get(currentMethod);
         if (picked) options.push({ value: pending, label: picked.name + " · 선택한 파일" });
-        if (pair && !choices.includes("r3-ds384.pt")) {
-            options.unshift({ value: "", label: "R3 DS 계보의 가중치 파일을 선택하세요" });
+        // A refresh or a temporary change of method must not silently substitute another model.
+        if (value && !options.some(o => o.value === value)) {
+            options.unshift({ value, label: checkpointLabel(value) + " · 파일을 찾을 수 없습니다" });
         }
-        if (!options.length) options.push({ value: "", label: "PC에서 파일을 선택하세요" });
-        const preferred = pair && choices.includes("r3-ds384.pt") ? "r3-ds384.pt" : options[0].value;
-        checkpoint.setOptions(options, options.some(option => option.value === value) ? value : preferred);
+        const preferred = pair
+            ? choices.find(name => name === FINAL_CU)
+            : choices[0];
+        if (!preferred) options.unshift({ value: "", label: pair ? "R3 DS 계보의 가중치를 선택하세요" : "PC에서 파일을 선택하세요" });
+        checkpoint.setOptions(options, value || preferred || "");
+        describe(currentMethod);
     }
-    updateFiles(files, initial.checkpoint);
     const picker = h("input", { type: "file", accept: ".pt", hidden: true });
     const browse = ui.button("내 PC에서 .pt 열기", () => picker.click());
     picker.addEventListener("change", () => {
@@ -74,7 +87,7 @@ function settingsFields(ui, config, key, onEdit = () => {}) {
             checkpoint.setError("내용이 있는 .pt 가중치 파일을 선택하세요.");
             return;
         }
-        picked = file;
+        pickedByMethod.set(currentMethod, file);
         checkpoint.setError("");
         method.setError("");
         updateFiles(files, pending);
@@ -101,7 +114,13 @@ function settingsFields(ui, config, key, onEdit = () => {}) {
         modelFields.hidden = value !== "ds_checkpoint" && !pair;
         slider.el.hidden = contrast.el.hidden = pair;
         profile.el.hidden = !value.startsWith("ds_");
-        hint.textContent = value === "ds_unet_initial"
+        hint.textContent = pair && checkpoint.get() === FINAL_CU
+            ? (files.includes(FINAL_CU)
+                ? "최종 모델 파일은 " + FINAL_CU + "입니다. 적용할 때 SHA-256을 확인합니다. 영상 특성에 따라 현미경 경계 모델이나 인접 화소 모델을 사용합니다."
+                : "선택한 0.4.33 최종 모델이 없습니다. 배포 폴더를 확인하거나 가중치를 다시 선택하세요.")
+            : pair && !checkpoint.get()
+                ? "0.4.33 최종 모델이 없습니다. 배포 폴더를 확인하거나 사용할 모델을 직접 선택하세요."
+            : value === "ds_unet_initial"
             ? "학습 이력이 없는 모델로 실행합니다. 고정 시드로 초기화하며 결정립 경계 정확도는 검증되지 않았습니다. 로컬 PyTorch 환경이 필요합니다."
             : value === "ds_unet_adapted"
                 ? "배포한 DS.pt와 best-head.pt로 실행합니다. 영상을 8방향으로 돌려 평균한 점수를 쓰고, 점수가 약한 영상은 문턱을 자동으로 낮춥니다. 로컬 PyTorch 환경이 필요합니다."
@@ -110,7 +129,7 @@ function settingsFields(ui, config, key, onEdit = () => {}) {
                     : pair ? "기본 대비 보정과 병합 문턱 0.4를 사용합니다. R3 DS 배포 가중치 또는 이 모델에서 이어 학습한 DS 파일을 선택하세요. 반환된 영역으로 결정립 크기를 측정합니다." : "";
         hint.hidden = !hint.textContent;
     }
-    describe(initial.method);
+    updateFiles(files, initial.checkpoint);
     return {
         el: h("div", { class: "edge-fields" }, method.el, modelFields, profile.el, contrast.el, slider.el),
         updateFiles(next) {
@@ -125,7 +144,7 @@ function settingsFields(ui, config, key, onEdit = () => {}) {
         },
         values: () => ({ case: key, method: method.get(), contrast: contrast.get(), value: slider.get(),
             checkpoint: !modelFields.hidden && checkpoint.get() !== pending ? checkpoint.get() : "",
-            file: !modelFields.hidden && checkpoint.get() === pending ? picked : null,
+            file: !modelFields.hidden && checkpoint.get() === pending ? pickedByMethod.get(currentMethod) : null,
             weak_profile: method.get() === "r3_ds_pair" ? initial.weak_profile : method.get().startsWith("ds_") && profile.get() === "weak" }),
         setDisabled(disabled) {
             browse.disabled = method.select.disabled = checkpoint.select.disabled = profile.select.disabled = contrast.select.disabled = disabled;

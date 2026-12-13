@@ -14,6 +14,10 @@
 .screen-input .in-fail { margin: 4px 0 0; padding-left: 18px; font-size: var(--fs-small); color: var(--ink-soft); max-height: 160px; overflow: auto; }
 .screen-input .in-fail-name { color: var(--ink); font-weight: 600; }
 
+.screen-input .in-final { line-height: 1.55; color: var(--ink); overflow-wrap: anywhere; }
+.screen-input .in-final code { display: inline-block; max-width: 100%; vertical-align: baseline; margin-inline: .6em; font-size: var(--fs-small); }
+.screen-input .in-final p { margin: 2px 0 0; font-size: var(--fs-small); color: var(--ink-soft); }
+
 .screen-input .in-summary { display: flex; flex-direction: column; gap: 2px; }
 .screen-input .in-summary p { margin: 0; font-size: var(--fs-small); color: var(--ink-soft); }
 .screen-input .in-conds-label, .screen-input .in-out-label { color: var(--ink); font-weight: 600; }

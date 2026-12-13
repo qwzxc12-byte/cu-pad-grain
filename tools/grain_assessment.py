@@ -216,7 +216,8 @@ def finalize(report, rows, batches, coverage=None):
     for r in rows:
         item = fields[normalize(r["die"]), r["sample"]]
         item.setdefault("inference", {})[r["method"]] = {"route": r.get("inference_route", "unknown"),
-                                                        "texture": r.get("texture")}
+                                                        "texture": r.get("texture"),
+                                                      "affinity_score": r.get("affinity_score")}
     report["die_macro"], report["totals"] = {}, {}
     for method, items in methods.items():
         report["die_macro"][method], report["totals"][method] = summary(items)

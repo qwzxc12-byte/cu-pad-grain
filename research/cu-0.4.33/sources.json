@@ -1,0 +1,538 @@
+{
+  "format": "cu-micrograph-coordinates/v1",
+  "papers": {
+    "10.3390/met11111864": {
+      "title": "Shearing Characteristics of Cu-Cu Joints Fabricated by Two-Step Process Using Highly <111>-Oriented Nanotwinned Cu",
+      "authors": [
+        "Ong, Jia-Juen",
+        "Tran, Dinh-Phuc",
+        "Yang, Shih-Chi",
+        "Shie, Kai-Cheng",
+        "Chen, Chih"
+      ],
+      "license": "CC BY 4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "article": "https://www.mdpi.com/2075-4701/11/11/1864",
+      "role": "train"
+    },
+    "10.3390/ma17225458": {
+      "title": "Effect of Ag, Sn, and SiCN Surface Coating Layers on the Reliability of Nanotwinned Cu Redistribution Lines Under Temperature Cycling Tests",
+      "authors": [
+        "Hung, Yu-Wen",
+        "La, Mai-Phuong",
+        "Lin, Yi-Quan",
+        "Chen, Chih"
+      ],
+      "license": "CC BY 4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "article": "https://www.mdpi.com/1996-1944/17/22/5458",
+      "role": "train"
+    },
+    "10.3390/cryst13070989": {
+      "title": "In Situ Study on Cu-to-Cu Thermal Compression Bonding",
+      "authors": [
+        "Niu, Tongjun",
+        "Xu, Ke",
+        "Shen, Chao",
+        "Sun, Tianyi",
+        "Oberst, Justin",
+        "Handwerker, Carol A.",
+        "Subbarayan, Ganesh",
+        "Wang, Haiyan",
+        "Zhang, Xinghang"
+      ],
+      "license": "CC BY 4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "article": "https://www.mdpi.com/2073-4352/13/7/989",
+      "role": "train"
+    },
+    "10.3390/nano13172448": {
+      "title": "Measurement of Thermal Stress by X-ray Nano-Diffraction in (111)-Oriented Nanotwinned Cu Bumps for Cu/SiO2 Hybrid Joints",
+      "authors": [
+        "Hsu, Wei-You",
+        "Yang, Shih-Chi",
+        "Lin, You-Yi",
+        "Hsieh, Wan-Zhen",
+        "Tu, King-Ning",
+        "Chiu, Wei-Lan",
+        "Chang, Hsiang-Hung",
+        "Chiang, Ching-Yu",
+        "Chen, Chih"
+      ],
+      "license": "CC BY 4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "article": "https://www.mdpi.com/2079-4991/13/17/2448",
+      "role": "test"
+    },
+    "10.3390/ma17133245": {
+      "title": "Enhancement of Abnormal Grain Growth by Surface Quenching Treatment to Eliminate Cu–Cu Bonding Interfaces Using (111)-Oriented Nanotwinned Copper",
+      "authors": [
+        "Lu, Tsan-Feng",
+        "Yen, Yu-Ting",
+        "Cheng, Yuan-Fu",
+        "Wang, Pei-Wen",
+        "Wu, YewChung Sermon"
+      ],
+      "license": "CC BY 4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "article": "https://www.mdpi.com/1996-1944/17/13/3245",
+      "role": "test"
+    }
+  },
+  "sources": {
+    "metals-11-01864-g003": {
+      "doi": "10.3390/met11111864",
+      "source_sha256": "27214590bea5cdfcd709118357cf63393346bf9997af6f24d849755036e5781e",
+      "url": "https://mdpi-res.com/metals/metals-11-01864/article_deploy/html/images/metals-11-01864-g003.png"
+    },
+    "metals-11-01864-g005": {
+      "doi": "10.3390/met11111864",
+      "source_sha256": "ac9ae016e102642944842f3ac2ee846c302dd41a1f05f3c34552d8ca862da411",
+      "url": "https://mdpi-res.com/metals/metals-11-01864/article_deploy/html/images/metals-11-01864-g005.png"
+    },
+    "metals-11-01864-g007": {
+      "doi": "10.3390/met11111864",
+      "source_sha256": "4ba8d322948ce6e603faf885790e8d80c1289cf890589ca48bd0d8f52d35c9e6",
+      "url": "https://mdpi-res.com/metals/metals-11-01864/article_deploy/html/images/metals-11-01864-g007.png"
+    },
+    "metals-11-01864-g009": {
+      "doi": "10.3390/met11111864",
+      "source_sha256": "c2ef73c054ebaf4df709f4f6bff71867472df646a0901f7eff9dd8cbeda78942",
+      "url": "https://mdpi-res.com/metals/metals-11-01864/article_deploy/html/images/metals-11-01864-g009.png"
+    },
+    "metals-11-01864-g011": {
+      "doi": "10.3390/met11111864",
+      "source_sha256": "846ccaa562a64fe1772e9b720df793e784ba23e67a9d5f430cefeebf180a1e83",
+      "url": "https://mdpi-res.com/metals/metals-11-01864/article_deploy/html/images/metals-11-01864-g011.png"
+    },
+    "materials-17-05458-g003": {
+      "doi": "10.3390/ma17225458",
+      "source_sha256": "fd312cb8329413cb2427a1d1adf75135cf9b37343f6bff04e228b48c0a998a68",
+      "url": "https://mdpi-res.com/materials/materials-17-05458/article_deploy/html/images/materials-17-05458-g003.png"
+    },
+    "materials-17-05458-g006": {
+      "doi": "10.3390/ma17225458",
+      "source_sha256": "b534c7d432510c77f3af175120a36d21a65ebae68b55bef56bf92bb4365c2ec8",
+      "url": "https://mdpi-res.com/materials/materials-17-05458/article_deploy/html/images/materials-17-05458-g006.png"
+    },
+    "materials-17-05458-g007": {
+      "doi": "10.3390/ma17225458",
+      "source_sha256": "c6250a579d3a901b21b659fa29ce583878dad6f7ed04cccb4349e6345012ad6e",
+      "url": "https://mdpi-res.com/materials/materials-17-05458/article_deploy/html/images/materials-17-05458-g007.png"
+    },
+    "materials-17-05458-g008": {
+      "doi": "10.3390/ma17225458",
+      "source_sha256": "19fa80301db2cd03e250a28a2914e1af1e7d3962b2d073beb27377e6744cae69",
+      "url": "https://mdpi-res.com/materials/materials-17-05458/article_deploy/html/images/materials-17-05458-g008.png"
+    },
+    "materials-17-05458-g009": {
+      "doi": "10.3390/ma17225458",
+      "source_sha256": "3907b4c0b7869c136f02eed539d3fed9794410d2d2cabc370c587597ce7cc7fc",
+      "url": "https://mdpi-res.com/materials/materials-17-05458/article_deploy/html/images/materials-17-05458-g009.png"
+    },
+    "crystals-13-00989-g004": {
+      "doi": "10.3390/cryst13070989",
+      "source_sha256": "b8a3e784a6294b4b21e33e629a6f5daa819a44e5610e79437c0cdc420e086751",
+      "url": "https://mdpi-res.com/crystals/crystals-13-00989/article_deploy/html/images/crystals-13-00989-g004.png"
+    },
+    "nanomaterials-13-02448-g003a": {
+      "doi": "10.3390/nano13172448",
+      "source_sha256": "2bfca15192875b2d08c3526a903d75a614af534a643fca8fcebad133fe1ef67f",
+      "url": "https://mdpi-res.com/nanomaterials/nanomaterials-13-02448/article_deploy/html/images/nanomaterials-13-02448-g003a.png"
+    },
+    "nanomaterials-13-02448-g003b": {
+      "doi": "10.3390/nano13172448",
+      "source_sha256": "8781c4ddbe65641b53edaa34097c2acfc532e857b263a2e86d173fca2cee2220",
+      "url": "https://mdpi-res.com/nanomaterials/nanomaterials-13-02448/article_deploy/html/images/nanomaterials-13-02448-g003b.png"
+    },
+    "materials-17-03245-g003a": {
+      "doi": "10.3390/ma17133245",
+      "source_sha256": "27858122b4815bcf20f7338e016790020368fbefbcee0ca7ba94b313449f020a",
+      "url": "https://mdpi-res.com/materials/materials-17-03245/article_deploy/html/images/materials-17-03245-g003a.png"
+    },
+    "materials-17-03245-g006": {
+      "doi": "10.3390/ma17133245",
+      "source_sha256": "176eaaa426258431a9e4302f8d357ff3808d3c9d059d896bfd4c3d0a99f0eecb",
+      "url": "https://mdpi-res.com/materials/materials-17-03245/article_deploy/html/images/materials-17-03245-g006.png"
+    }
+  },
+  "fields": {
+    "O3a": {
+      "figure": "metals-11-01864-g003",
+      "role": "train",
+      "doi": "10.3390/met11111864",
+      "pixels": "1352e0f4b5a994b7827e4b2e9b2a299d52d4f08006ff427ecea1de745d3b2ca2",
+      "xywh": [
+        365,
+        170,
+        600,
+        378
+      ],
+      "kind": "new"
+    },
+    "O3b": {
+      "figure": "metals-11-01864-g003",
+      "role": "train",
+      "doi": "10.3390/met11111864",
+      "pixels": "781ab12a1955ed434c32d29a4747ccc983136acb4a0c494b247ee6d39a115ff6",
+      "xywh": [
+        320,
+        997,
+        640,
+        390
+      ],
+      "kind": "new"
+    },
+    "O5a": {
+      "figure": "metals-11-01864-g005",
+      "role": "train",
+      "doi": "10.3390/met11111864",
+      "pixels": "f57095eab8457103c744c970120dba6c8ec1207a638a0df1cb186d49770f3a61",
+      "xywh": [
+        770,
+        385,
+        680,
+        550
+      ],
+      "kind": "new"
+    },
+    "O5b": {
+      "figure": "metals-11-01864-g005",
+      "role": "train",
+      "doi": "10.3390/met11111864",
+      "pixels": "d9bb93b330c721450893c754c0354dcef1f6b0bc84ea6cedac8aed6e23c6d44f",
+      "xywh": [
+        680,
+        1780,
+        740,
+        490
+      ],
+      "kind": "new"
+    },
+    "O7a": {
+      "figure": "metals-11-01864-g007",
+      "role": "train",
+      "doi": "10.3390/met11111864",
+      "pixels": "16488f2f76cd7236c070ff36e4e2fc968fd966b0cb2d095afe8267bd1b38fc65",
+      "xywh": [
+        705,
+        422,
+        846,
+        571
+      ],
+      "kind": "new"
+    },
+    "O7b": {
+      "figure": "metals-11-01864-g007",
+      "role": "train",
+      "doi": "10.3390/met11111864",
+      "pixels": "52ceef0ff68c232ad5645165b3303b69a7f1049fc33a296357c8857b23242962",
+      "xywh": [
+        710,
+        1930,
+        655,
+        750
+      ],
+      "kind": "new"
+    },
+    "O9a": {
+      "figure": "metals-11-01864-g009",
+      "role": "train",
+      "doi": "10.3390/met11111864",
+      "pixels": "1b25aa96044eb2da835ba1a53e55fa5b3ba6a351c8d1abb1e1a1c0866ba62e9f",
+      "xywh": [
+        924,
+        467,
+        630,
+        550
+      ],
+      "kind": "new"
+    },
+    "O9b": {
+      "figure": "metals-11-01864-g009",
+      "role": "train",
+      "doi": "10.3390/met11111864",
+      "pixels": "9484c8fdb102fb3bee003680c97d6a46c961a5e6b13c15c9990e0ca6693a4ef6",
+      "xywh": [
+        768,
+        2005,
+        594,
+        541
+      ],
+      "kind": "new"
+    },
+    "O11a": {
+      "figure": "metals-11-01864-g011",
+      "role": "train",
+      "doi": "10.3390/met11111864",
+      "pixels": "f78a9de4f922645bcd1d7f1432cc07733fad5cb17fe1d6a4e13d7d3f963fedc5",
+      "xywh": [
+        452,
+        329,
+        782,
+        346
+      ],
+      "kind": "new"
+    },
+    "O11b": {
+      "figure": "metals-11-01864-g011",
+      "role": "train",
+      "doi": "10.3390/met11111864",
+      "pixels": "a2c7909236836b5c8c2506d973c137c49a6756bf34d84ec603b779b993ca4153",
+      "xywh": [
+        2112,
+        307,
+        711,
+        330
+      ],
+      "kind": "new"
+    },
+    "O11c": {
+      "figure": "metals-11-01864-g011",
+      "role": "train",
+      "doi": "10.3390/met11111864",
+      "pixels": "acfa43e9a653fcbf0710ebdf432a822a0f9b6b5ae9252d710e31cc9952818960",
+      "xywh": [
+        432,
+        1290,
+        793,
+        362
+      ],
+      "kind": "new"
+    },
+    "O11d": {
+      "figure": "metals-11-01864-g011",
+      "role": "train",
+      "doi": "10.3390/met11111864",
+      "pixels": "4e80060a6f95700ca064dad91e7748e5962cb60e280fcebbfc626d7dc99d52ff",
+      "xywh": [
+        2140,
+        1296,
+        650,
+        340
+      ],
+      "kind": "new"
+    },
+    "O11e": {
+      "figure": "metals-11-01864-g011",
+      "role": "train",
+      "doi": "10.3390/met11111864",
+      "pixels": "73bc89a0966c10053c88c83cc787fafb0d96dd57464e0adcd924f5c008c2d29b",
+      "xywh": [
+        526,
+        2218,
+        724,
+        396
+      ],
+      "kind": "new"
+    },
+    "O11f": {
+      "figure": "metals-11-01864-g011",
+      "role": "train",
+      "doi": "10.3390/met11111864",
+      "pixels": "c4e67c5f0a45b7e428fa31def3f8cf91ea84807f981c594f00d589eb356d421b",
+      "xywh": [
+        2150,
+        2220,
+        635,
+        332
+      ],
+      "kind": "new"
+    },
+    "H3a": {
+      "figure": "materials-17-05458-g003",
+      "role": "train",
+      "doi": "10.3390/ma17225458",
+      "pixels": "57a16156ec3722b620104af13ff1aea1b8a71800105614a09846d8ffa15554a8",
+      "xywh": [
+        278,
+        354,
+        1280,
+        538
+      ],
+      "kind": "new"
+    },
+    "H3b": {
+      "figure": "materials-17-05458-g003",
+      "role": "train",
+      "doi": "10.3390/ma17225458",
+      "pixels": "8ce60d5e00f5112bd795532f325c88526481b2011d430b26ca39a0acf19cab9f",
+      "xywh": [
+        260,
+        1478,
+        1320,
+        582
+      ],
+      "kind": "new"
+    },
+    "H3c": {
+      "figure": "materials-17-05458-g003",
+      "role": "train",
+      "doi": "10.3390/ma17225458",
+      "pixels": "8022b2ca2cd278d1746e6f357361c78c9a6e786f33e0599a9eb056da33b8c145",
+      "xywh": [
+        267,
+        2650,
+        1375,
+        487
+      ],
+      "kind": "new"
+    },
+    "H6a": {
+      "figure": "materials-17-05458-g006",
+      "role": "train",
+      "doi": "10.3390/ma17225458",
+      "pixels": "571bf762da47deea0461ef168472919e38caf812a0a476a9a2dedada1b7ea54d",
+      "xywh": [
+        343,
+        554,
+        1385,
+        505
+      ],
+      "kind": "new"
+    },
+    "H7a": {
+      "figure": "materials-17-05458-g007",
+      "role": "train",
+      "doi": "10.3390/ma17225458",
+      "pixels": "c53de446d213b25764c72d30d3dfb4b9f5b31b70ca7c663c1060b147dd6cb71e",
+      "xywh": [
+        1018,
+        545,
+        584,
+        331
+      ],
+      "kind": "new"
+    },
+    "H7d": {
+      "figure": "materials-17-05458-g007",
+      "role": "train",
+      "doi": "10.3390/ma17225458",
+      "pixels": "646d4ed9b46a52ced29a5b6720c0f503b78bda4d38a3261d66e346e9ebca0510",
+      "xywh": [
+        2088,
+        1660,
+        729,
+        389
+      ],
+      "kind": "new"
+    },
+    "H8a": {
+      "figure": "materials-17-05458-g008",
+      "role": "train",
+      "doi": "10.3390/ma17225458",
+      "pixels": "62c0f8ebeb39f610ab315d41cc97df97fff41f4f5d916b5407c53fab38bf6d61",
+      "xywh": [
+        432,
+        483,
+        861,
+        540
+      ],
+      "kind": "new"
+    },
+    "H9": {
+      "figure": "materials-17-05458-g009",
+      "role": "train",
+      "doi": "10.3390/ma17225458",
+      "pixels": "eb4dcedf0d47a963f0f2f8bfc40bbcf55fc2ddb6c32370cf0aeb3b6148fc6a1c",
+      "xywh": [
+        585,
+        366,
+        1275,
+        1110
+      ],
+      "kind": "new"
+    },
+    "C4b": {
+      "figure": "crystals-13-00989-g004",
+      "role": "train",
+      "doi": "10.3390/cryst13070989",
+      "pixels": "a36d95d6f282c1ffc291b2d838971f5397b81b3cc0bff9015c3064666719b8a7",
+      "xywh": [
+        2230,
+        123,
+        1340,
+        501
+      ],
+      "kind": "new"
+    },
+    "S3b": {
+      "figure": "nanomaterials-13-02448-g003a",
+      "role": "test",
+      "doi": "10.3390/nano13172448",
+      "pixels": "dee49a368ba1e7486444f9044742c42b0039d774fd4924870b636cff934c2599",
+      "xywh": [
+        622,
+        1660,
+        663,
+        248
+      ],
+      "kind": "new"
+    },
+    "S3c": {
+      "figure": "nanomaterials-13-02448-g003b",
+      "role": "test",
+      "doi": "10.3390/nano13172448",
+      "pixels": "486ca08b8a92cc6819f5c3ec6d6e29d133d9b1e688343044d8d2da23a6d449e1",
+      "xywh": [
+        660,
+        226,
+        530,
+        177
+      ],
+      "kind": "new"
+    },
+    "L3a": {
+      "figure": "materials-17-03245-g003a",
+      "role": "test",
+      "doi": "10.3390/ma17133245",
+      "pixels": "ce7153d9ed6ff048be17702b2da3506cb4a0b4833573795ed4276f9685d12ff8",
+      "xywh": [
+        81,
+        88,
+        1125,
+        905
+      ],
+      "kind": "new"
+    },
+    "L6a": {
+      "figure": "materials-17-03245-g006",
+      "role": "test",
+      "doi": "10.3390/ma17133245",
+      "pixels": "5d1ca907981879fa25092a746e3418e863dc12938ed5fe91c95ed09dd5c54f42",
+      "xywh": [
+        436,
+        105,
+        1363,
+        325
+      ],
+      "kind": "new"
+    },
+    "L6b": {
+      "figure": "materials-17-03245-g006",
+      "role": "test",
+      "doi": "10.3390/ma17133245",
+      "pixels": "a15ab4741bb0dc80f3740d2b78414b836a8685f02bbbac0f9c5cc26724d1cc92",
+      "xywh": [
+        349,
+        981,
+        1230,
+        304
+      ],
+      "kind": "new"
+    },
+    "L6c": {
+      "figure": "materials-17-03245-g006",
+      "role": "test",
+      "doi": "10.3390/ma17133245",
+      "pixels": "746bff9a5c74797c0861f7850160db3b67aacad5f8d52dbcc29cecf6705e4c23",
+      "xywh": [
+        665,
+        1845,
+        790,
+        290
+      ],
+      "kind": "new"
+    }
+  }
+}

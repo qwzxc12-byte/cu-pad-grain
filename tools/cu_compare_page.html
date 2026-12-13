@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';img-src data:;style-src 'unsafe-inline';script-src 'unsafe-inline';base-uri 'none';form-action 'none'">
+<title>__TITLE__</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f6f4;color:#172826;font:16px/1.62 "Malgun Gothic",system-ui,sans-serif;word-break:keep-all;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+header{background:#132725;color:#fff;border-top:5px solid #be7546}
+main,.inside{max-width:1400px;margin:auto;padding:24px clamp(16px,4vw,56px)}
+.eyebrow{font-weight:bold;font-size:13px;letter-spacing:.11em;color:#efbd97}
+h1{font-size:clamp(23px,3vw,34px);margin:4px 0}h2{font-size:22px;margin:30px 0 8px}
+p{margin:8px 0 14px}.inside p{max-width:78ch;color:#ebf1ef;margin:6px 0}
+nav{display:flex;gap:20px;flex-wrap:wrap;padding:0 0 14px;border-bottom:1px solid #c9d2cf}
+a{color:#155d56;font-weight:bold;text-underline-offset:4px}
+:focus-visible{outline:3px solid #d76b14;outline-offset:3px}
+.controls,.keys{display:flex;gap:8px 14px;flex-wrap:wrap;align-items:center}
+.controls{margin:10px 0 14px}.controls label{font-weight:600;max-width:100%;display:flex;gap:8px;align-items:center}
+button,select,input{font:inherit;max-width:100%;accent-color:#12695f}select,button{color:inherit;background:#fff;border:1px solid #738884;border-radius:4px;min-height:40px;padding:4px 10px}
+select{min-width:0;max-width:min(100%,510px)}button{cursor:pointer}button:hover{background:#e8f2ed}
+input[type=range]{width:142px;min-height:34px}input[type=checkbox]{width:19px;height:19px}
+#grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,284px),1fr));gap:1px;background:#172927;border:1px solid #425452}
+figure{margin:0;padding:12px;background:#122120;color:#f0f6f2;min-width:0}
+figcaption{min-height:26px;display:flex;justify-content:space-between;gap:8px;align-items:baseline;flex-wrap:wrap;font-size:15px;margin-bottom:8px}
+canvas{background:#192625;aspect-ratio:1/1;width:100%;display:block;image-rendering:pixelated;touch-action:none;cursor:grab}
+canvas:active{cursor:grabbing}canvas:focus-visible{outline-color:#ffce51}.panel{background:#132725;color:#f5fffd;padding:12px 14px;font-size:14px}
+.keys span{display:flex;gap:6px;align-items:center}.keys i{display:inline-block;width:15px;height:4px;background:var(--color)}
+#fieldtext{font-size:14px;background:#e1ebe5;padding:9px 12px}.scroll{overflow:auto}
+table{border-collapse:collapse;width:100%;white-space:nowrap;font-size:15px;background:white}
+th,td{text-align:right;padding:10px 13px;border-bottom:1px solid #d9e0dd}
+tr>*:first-child{text-align:left}thead th{background:#e4ebe7;border-top:2px solid #33544f;color:#213d37}
+tbody tr.focus{background:#d9ebe4;font-weight:700}
+.note,small{font-size:14px;color:#425550}.note{max-width:95ch}
+details{border-block-start:1px solid #c0cdc9;padding:10px 0}summary{cursor:pointer;font-weight:bold;min-height:36px}
+@media(max-width:650px){body{font-size:15px}main{padding-top:14px}.controls label.wide{display:block;width:100%}.wide select{display:block;width:100%}th,td{padding:8px 10px}h2{font-size:19px}}
+@media print{nav,.controls{display:none}body{background:white;font-size:11pt}.scroll{overflow:visible}table{white-space:normal;font-size:9pt}figure,table{break-inside:avoid}}
+</style>
+</head>
+<body>
+<header><div class="inside"><div class="eyebrow">CU GRAIN &nbsp; / &nbsp; __VERSION__</div><h1>__TITLE__</h1><p>__LEAD__</p></div></header>
+<main>
+<nav><a href="#numbers">실제 사진</a><a href="#compare">영상 비교</a><a href="#synth">합성 시험</a><a href="#methods">검증 범위</a></nav>
+<section id="numbers">__RESULTS__</section>
+<section id="compare">
+<h2>같은 위치의 경계 비교</h2>
+<p class="note">모든 창이 함께 움직입니다. 창 안을 드래그하거나 화살표 키로 이동하고 +, − 키로 확대·축소하세요. 원본 위치로 돌아가려면 처음 위치를 누르세요.</p>
+<div class="controls">
+<label class="wide">시야와 타일<select id="sample"></select></label>
+<button id="prev" type="button">이전</button><button id="next" type="button">다음</button>
+<label>배율<input type="range" id="zoom" min="1" max="8" step="0.5" value="1"><output id="level">1×</output></label>
+<button type="button" id="reset">처음 위치</button>
+</div>
+<div class="controls">
+<label>표시<select id="layer"><option value="errors">경계 오류</option><option value="edges">예측 경계</option><option value="miss">누락만</option><option value="extra">오검출만</option></select></label>
+<label><input type="checkbox" id="shade" checked>평가 제외 영역 어둡게</label>
+</div>
+<p id="fieldtext" aria-live="polite"></p>
+<div class="keys panel"><span><i style="--color:#67ffe1"></i>일치 또는 예측선</span><span><i style="--color:#ff6b8b"></i>누락</span><span><i style="--color:#ffce51"></i>오검출</span><span><i style="--color:#71bcff"></i>검수 약경계</span><span><i style="--color:white"></i>기타 검수 경계</span></div>
+<div id="grid"></div>
+<p class="note" id="explain"></p>
+</section>
+<section id="synth">__SYNTH__</section>
+<section id="methods">__METHODS__</section>
+</main>
+<script id="payload" type="application/json">__DATA__</script>
+<script>
+'use strict';
+const data=JSON.parse(document.getElementById('payload').textContent);
+const $=id=>document.getElementById(id), sample=$('sample'), zoom=$('zoom'), grid=$('grid');
+let selected=0, generation=0, panels=[], x=.5, y=.5, dragging=null;
+for(const item of data.items) sample.add(new Option(item.name,String(sample.length)));
+const limit=(n,a,b)=>Math.max(a,Math.min(b,n));
+function render(){
+ const z=Number(zoom.value), half=.5/z;
+ x=limit(x,half,1-half);y=limit(y,half,1-half);$('level').value=z+'×';
+ for(const item of panels){
+   const {cv,src}=item, ctx=cv.getContext('2d');
+   ctx.imageSmoothingEnabled=false;
+   const n=Math.max(src.width,src.height), side=n/z;
+   ctx.fillStyle='#1b302e';ctx.fillRect(0,0,cv.width,cv.height);
+   ctx.drawImage(src,(x*n-(n-src.width)/2)-side/2,(y*n-(n-src.height)/2)-side/2,side,side,0,0,cv.width,cv.height);
+ }
+}
+function reset(){x=y=.5;zoom.value='1';render()}
+function adjust(d){zoom.value=String(Number(zoom.value)+d);render()}
+function interaction(cv){
+ cv.addEventListener('pointerdown',e=>{cv.setPointerCapture(e.pointerId);dragging=[e.clientX,e.clientY,x,y]});
+ cv.addEventListener('pointermove',e=>{if(!dragging||!cv.hasPointerCapture(e.pointerId))return;
+ const scale=Number(zoom.value)*cv.getBoundingClientRect().width;
+ x=dragging[2]+(dragging[0]-e.clientX)/scale;y=dragging[3]+(dragging[1]-e.clientY)/scale;render()});
+ cv.addEventListener('lostpointercapture',()=>dragging=null);
+ cv.addEventListener('keydown',e=>{
+  const delta=.15/Number(zoom.value);
+  if(e.key==='ArrowLeft')x-=delta;else if(e.key==='ArrowRight')x+=delta;
+  else if(e.key==='ArrowUp')y-=delta;else if(e.key==='ArrowDown')y+=delta;
+  else if(e.key==='+'||e.key==='=')adjust(.5);else if(e.key==='-')adjust(-.5);
+  else if(e.key==='Home')reset();else return;e.preventDefault();render();
+ });
+}
+function toCanvas(img){
+ const c=document.createElement('canvas');c.width=img.width;c.height=img.height;
+ c.getContext('2d').drawImage(img,0,0);return c;
+}
+async function decode(url){const i=new Image();i.src='data:image/png;base64,'+url;await i.decode();return toCanvas(i)}
+async function draw(){
+ const g=++generation, item=data.items[selected];
+ grid.setAttribute('aria-busy','true');
+ const raw=await decode(item.raw), masks=await Promise.all(item.panels.map(p=>decode(p.map)));
+ if(g!==generation)return;
+ grid.replaceChildren();panels=[];const layer=$('layer').value,shade=$('shade').checked;
+ $('fieldtext').textContent=item.note;$('explain').textContent=item.detail;
+ const w=raw.width,h=raw.height;
+ for(const [idx,p] of [{name:'원본',score:''},...item.panels].entries()){
+  const fig=document.createElement('figure'),caption=document.createElement('figcaption'),tag=document.createElement('strong');
+  tag.textContent=p.name;caption.append(tag,document.createTextNode(p.score));
+  const src=toCanvas(raw),cv=document.createElement('canvas');cv.width=cv.height=768;
+  cv.tabIndex=0;cv.setAttribute('aria-label',item.name+' '+p.name+' '+p.score);interaction(cv);
+  if(idx){
+   const ctx=src.getContext('2d'), img=ctx.getImageData(0,0,w,h), pix=img.data;
+   const a=masks[idx-1].getContext('2d').getImageData(0,0,w,h).data;
+   for(let i=0;i<pix.length;i+=4){
+    const v=a[i];let color;
+    if(v===0&&shade) color=[pix[i]*.25,pix[i]*.25,pix[i]*.25];
+    if(idx===1){
+      if(v===2)color=[255,255,255];if(v===3)color=[113,188,255];
+    }else{
+      if(v===2&&(layer==='errors'||layer==='edges'))color=[103,255,225];
+      if(v===3&&(layer==='errors'||layer==='miss'))color=[255,107,139];
+      if(v===4&&(layer==='errors'||layer==='extra'))color=[255,206,81];
+      if(v===4&&layer==='edges')color=[103,255,225];
+    }
+    if(color)pix.set(color,i);
+   }
+   ctx.putImageData(img,0,0);
+  }
+  panels.push({cv,src});fig.append(caption,cv);grid.append(fig);
+ }
+ render();grid.setAttribute('aria-busy','false');
+}
+function change(i){selected=(i+data.items.length)%data.items.length;sample.selectedIndex=selected;reset();draw()}
+sample.onchange=()=>change(sample.selectedIndex);$('next').onclick=()=>change(selected+1);$('prev').onclick=()=>change(selected-1);
+$('reset').onclick=reset;zoom.oninput=render;$('layer').onchange=draw;$('shade').onchange=draw;
+change(0);
+</script></body></html>

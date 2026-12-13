@@ -21,7 +21,7 @@
   </nav>
   <div id="training-view">
   <h1 id="training-title" tabindex="-1">경계 학습 데이터 만들기</h1>
-  <p class="intro">아래 순서대로 진행하면 훈련 데이터, 검증 데이터, GPU 학습, 결과 확인까지 끝납니다.</p>
+  <p class="intro">추가 학습 없이 비교하려면 최종 평가에서 0.4.33 최종 학습 모델 <code>cu-grain-0.4.33-final.pt</code>를 고르세요.</p>
   <nav aria-label="진행 단계"><ol class="wiz-steps" id="steps">
     <li><button type="button" data-step="1"><span class="wiz-num">1</span><span class="wiz-name">시작</span><small></small></button></li>
     <li><button type="button" data-step="2"><span class="wiz-num">2</span><span class="wiz-name">훈련 데이터</span><small></small></button></li>
@@ -122,8 +122,8 @@
       </div>
       <p id="w-model-note" class="wiz-note" role="status"></p>
       <div id="w-model-public-row" class="train-public" hidden>
-        <label><input id="w-model-public" type="checkbox" aria-describedby="w-public-help"> 공개 구리 경계 패치로 보조 훈련</label>
-        <p class="wiz-note" id="w-public-help"><span id="public-patch-count"></span>논문 수동 라벨과 EBSD 추정 경계를 훈련에만 사용합니다.</p>
+        <label><input id="w-model-public" type="checkbox" aria-describedby="w-public-help"> 실제 Cu 현미경 경계 패치로 보조 훈련</label>
+        <p class="wiz-note" id="w-public-help"><span id="public-patch-count"></span>논문 3편의 실제 Cu 영상에 AI가 표시한 경계를 훈련에만 사용합니다.</p>
       </div>
     </details>
     <p id="checkpoint-status" class="wiz-note" role="status"></p>
@@ -201,8 +201,8 @@
       <div class="train-params"><div><label for="epochs">학습 반복 횟수 (epoch)</label><input id="epochs" type="number" value="12" min="1" max="1000" step="1" required></div><div><label for="architecture">학습 시작 가중치</label><select id="architecture" aria-describedby="architecture-note"><option value="ds-unet">기존 DS U-Net · 기본 전이학습</option><option value="local-unet">U-Net · 처음부터 학습</option></select></div></div>
       <p id="architecture-note" class="wiz-note" role="status"></p>
       <div id="architecture-public-row" class="train-public" hidden>
-        <label><input id="architecture-public" type="checkbox" aria-describedby="advanced-public-help"> 공개 구리 경계 패치로 보조 훈련</label>
-        <p class="wiz-note" id="advanced-public-help">훈련 영상 한 장당 2개씩, 회차당 최대 681개를 추가합니다. 논문 수동 라벨과 EBSD 추정 경계를 훈련에만 사용합니다.</p>
+        <label><input id="architecture-public" type="checkbox" aria-describedby="advanced-public-help"> 실제 Cu 현미경 경계 패치로 보조 훈련</label>
+        <p class="wiz-note" id="advanced-public-help">훈련 영상 한 장당 2개씩, 회차당 최대 769개를 추가합니다. 논문 3편의 실제 Cu 영상에 AI가 표시한 경계를 훈련에만 사용합니다.</p>
       </div>
       <button class="ui-btn" id="start-advanced" disabled>이 자료로 GPU 학습 시작</button>
       <p id="advanced-error" class="wiz-error" role="alert" hidden></p>

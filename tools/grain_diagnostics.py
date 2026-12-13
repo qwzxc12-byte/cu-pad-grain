@@ -39,7 +39,7 @@ def check_cuda(torch):
 
 def check_weights(path, expected):
     if not path.is_file():
-        raise FileNotFoundError(f"cu-ds-model/checkpoints에 {path.name} 파일이 필요합니다.")
+        raise FileNotFoundError(f"{path.parent.name} 폴더에 {path.name} 파일이 필요합니다.")
     with path.open("rb") as stream:
         if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
             raise ValueError(f"{path.name} SHA-256 불일치 · 배포 가중치를 복원하세요.")
@@ -70,13 +70,17 @@ def smoke_test(runner, checkpoint, device):
         model, _ = trained_model(checkpoint, device, fingerprint=True)
         if not model.pair_compatible or next(model.parameters()).device.type != device:
             raise RuntimeError("R3 DS 모델과 연산 장치를 확인하세요.")
-        labels = segment(boundary_scores(model, contrast), raw, roi)
+        trace = {}
+        links = getattr(model, "grain_links", None)
+        labels = segment(boundary_scores(model, contrast), raw, roi, links=links, contrast=contrast, trace=trace)
+        if getattr(links, "cu_profile", None) is not None and trace["route"] not in ("cu_microscope", "cu_affinities"):
+            raise RuntimeError("최종 모델 추론 경로를 확인하세요.")
         if labels.dtype != np.uint32 or not np.array_equal(labels != 0, roi):
             raise RuntimeError("R3 결과와 입력 ROI가 일치하지 않습니다.")
-        return f"{device.upper()} · 128 × 96 합성 영상 · 영역 {np.unique(labels[roi]).size}개"
+        return f"{device.upper()} · 128 × 96 합성 영상 · 영역 {np.unique(labels[roi]).size}개 · {trace['route']}"
 
 
-def diagnose(runner, model_dir, full=False):
+def diagnose(runner, model_dir, full=False, *, final_sha256=None):
     checks = []
 
     def record(name, ok, detail):
@@ -116,6 +120,14 @@ def diagnose(runner, model_dir, full=False):
                 return "r3-ds384.pt · SHA-256 일치 · 병합 문턱 0.4"
 
             ready = attempt("R3 가중치", pair)
+            if final_sha256:
+                final = model_dir.parent/"cu-0.4.33"/"cu-grain-0.4.33-final.pt"
+                def verify_final():
+                    check_weights(final, final_sha256)
+                    return f"{final.name} · SHA-256 {final_sha256[:12]} 일치"
+                usable = attempt("0.4.33 최종 학습 모델", verify_final)
+                if usable and full and runner.is_file():
+                    attempt("최종 모델 추론", lambda: smoke_test(runner, final, "cuda" if gpu else "cpu"))
             if full:
                 if ready and runner.is_file():
                     attempt("R3 추론과 병합", lambda: smoke_test(runner, checkpoint, "cuda" if gpu else "cpu"))
@@ -139,6 +151,7 @@ if __name__ == "__main__":
     parser.add_argument("--model-dir", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--full", action="store_true")
+    parser.add_argument("--final-sha256")
     args = parser.parse_args()
-    result = diagnose(args.runner, args.model_dir, args.full)
+    result = diagnose(args.runner, args.model_dir, args.full, final_sha256=args.final_sha256)
     args.output.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")

@@ -126,7 +126,16 @@ def excess_table(totals):
 
 
 def write_html(path, r):
-    mode = "R3 DS 영역 쌍 병합" if r["mode"] == "pair" else "S5 분할"
+    def route_summary(m):
+        counts = r.get("inference_routes", {}).get(m, {})
+        if counts.get("cu_microscope") or counts.get("cu_affinities"):
+            return f"현미경 경계 {counts.get('cu_microscope',0)}장 · 인접 화소 {counts.get('cu_affinities',0)}장"
+        previous = counts.get("reference_texture", 0) + counts.get("reference_fragmentation", 0)
+        if previous:
+            return f"인접 화소 {counts.get('multiscale', 0)}장 · 시작 R3 {previous}장"
+        return "인접 화소 보정" if r["checkpoints"][m].get("pair_refinement") not in (None, "none") else "기본"
+
+    mode = "R3 DS 호환 결정립 분석" if r["mode"] == "pair" else "S5 분할"
     source = "합성 자료" if r["source"] == "synthetic" else "실측 자료"
     counts = r["split_counts"]
     decision = r["decision"]
@@ -142,10 +151,10 @@ def write_html(path, r):
               f"<aside><b>전체 지표 {TREND[decision['trend']]} · {verdict}</b><ul>{note}</ul></aside>",
               '<nav><a href="#overall">전체 지표</a><a href="#dies">Die별 비교</a><a href="#size">ECD 분포</a>'
               '<a href="#fields">영상별 경계와 오류</a><a href="#origin">실행 기록</a></nav>',
-              table("사용한 가중치",["구분","가중치 파일","SHA-256 앞 12자리","병합 기준" if r["mode"]=="pair" else "S5 문턱","인접 화소 보정"],
+              table("사용한 가중치",["구분","가중치 파일","SHA-256 앞 12자리","병합 기준" if r["mode"]=="pair" else "S5 문턱","추론 경로"],
                     [(LABELS[m],r["checkpoints"][m]["file"],r["checkpoints"][m]["sha256"][:12],
                       fmt(r["pair_threshold"] if r["mode"]=="pair" else r["checkpoints"][m]["s5_threshold"],".2f"),
-                      "적용" if r["checkpoints"][m].get("pair_refinement") not in (None, "none") else "미적용")
+                      route_summary(m))
                      for m in METHODS]),
               '<section id="overall"><h2>전체 지표</h2>',
               "<p>오차는 작을수록, F1은 클수록 좋습니다. 각 Die의 영상 평균에 같은 비중을 줍니다. 측정이 불가능한 값은 —로 표시합니다.</p>",

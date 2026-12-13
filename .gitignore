@@ -12,6 +12,7 @@ __pycache__/
 /dist/*.zip
 /dist/cu-ds-model/DS.pt
 /dist/cu-ds-model/checkpoints/
+/dist/cu-0.4.33/
 # 회사 PC에서 쓰는 설정·이미지가 실수로 올라가지 않게 한다
 /roi-settings.txt
 /dist/roi-settings*.txt

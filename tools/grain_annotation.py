@@ -11,6 +11,7 @@ import numpy as np
 from PIL import Image
 import torch
 from grain_splits import history
+import grain_cu
 from grain_links import GrainLinks, LinkAverage, POLICY, link_loss
 from grain_nn import (PAIR_MODE, calibrated_centerlines, read_gray, labeled_region, label_boundaries,
                       optional_mask, run_rust, selection_rank, small_boundary_mask)
@@ -141,7 +142,7 @@ def trained_model(path, device, *, fingerprint=False):
         raise ValueError("학습한 .pt 파일을 선택하세요.")
     with Path(path).open("rb") as stream:
         state = torch.load(stream, weights_only=True, map_location="cpu")
-        r3_ds = isinstance(state, dict) and state.get("format") in (R3_FORMAT, LINK_FORMAT) and state.get("arch") == "ds"
+        r3_ds = isinstance(state, dict) and state.get("format") in (R3_FORMAT, LINK_FORMAT, grain_cu.FORMAT) and state.get("arch") == "ds"
         digest = None
         if fingerprint or r3_ds:
             stream.seek(0)
@@ -151,7 +152,7 @@ def trained_model(path, device, *, fingerprint=False):
     architecture = state.get("architecture")
     if architecture not in ARCHITECTURES.values():
         raise ValueError(f"지원하지 않는 체크포인트 구조입니다: {architecture}")
-    r3 = state.get("format") in (R3_FORMAT, LINK_FORMAT)
+    r3 = state.get("format") in (R3_FORMAT, LINK_FORMAT, grain_cu.FORMAT)
     if "format" in state and not r3:
         raise ValueError("지원하지 않는 체크포인트 형식입니다.")
     if r3 and (ARCHITECTURES.get(state.get("arch")) != architecture or state.get("input") != "runner-contrast"):
@@ -164,9 +165,11 @@ def trained_model(path, device, *, fingerprint=False):
     else:
         from label192.arch192 import EncoderUNet
         model = EncoderUNet("convnext_tiny", pretrained=False)
-    refined = state.get("format") == LINK_FORMAT
+    microscope = state.get("format") == grain_cu.FORMAT
+    refined = state.get("format") == LINK_FORMAT or microscope
     if refined:
-        if not r3_ds or state.get("pair_refinement") != POLICY or state.get("pair_threshold") != .4:
+        policy = grain_cu.POLICY if microscope else POLICY
+        if not r3_ds or state.get("pair_refinement") != policy or state.get("pair_threshold") != .4:
             raise ValueError("R3 인접 화소 경계 모델의 버전과 병합 설정을 확인하세요.")
         model.grain_links = GrainLinks()
     elif state.get("pair_refinement") not in (None, "none"):
@@ -185,7 +188,17 @@ def trained_model(path, device, *, fingerprint=False):
     model.pair_compatible = r3_ds and ds_pair_compatible(model, state, digest)
     if refined and not model.pair_compatible:
         raise ValueError("인접 화소 경계 모델은 호환되는 R3 DS에서만 사용할 수 있습니다.")
-    if refined:
+    if microscope:
+        if state.get("reference_decoder") is not None or state.get("texture_limits") is not None:
+            raise ValueError("0.4.33 모델에 이전 R3 복귀 설정을 사용할 수 없습니다.")
+        model.grain_links.cu_profile = grain_cu.validate_profile(state.get("cu_profile"))
+        model.grain_links.cu_merge = grain_cu.interface_evidence(state.get("cu_merge"))
+        from cu_affinity import load_cost
+        from grain_contours import CuContours
+        model.grain_links.cu_cost = load_cost(state.get("cu_cost"))
+        model.grain_links.cu_contour = CuContours()
+        model.grain_links.cu_contour.load_state_dict(state["cu_contour"], strict=True)
+    elif refined:
         if not isinstance(state.get("reference_decoder"), dict):
             raise ValueError("R3 시작 디코더를 확인하세요.")
         model.grain_links.reference = Reference(model, state.get("texture_limits"),
@@ -342,9 +355,16 @@ def train_patches(args, samples, model, threshold, existing=None, validate_epoch
         continuing = hasattr(model, "grain_links")
         if not continuing:
             model.grain_links = GrainLinks().to(device)
-        links = model.grain_links.requires_grad_(True)
+        links = model.grain_links
         if hasattr(links, "reference"):
             del links.reference
+        # A local retraining run fits its own support on that run's training images.
+        if grain_cu.is_cu(links):
+            del links.cu_profile
+            del links.cu_merge
+            del links.cu_cost
+            del links.cu_contour
+        links.requires_grad_(True)
         link_average = LinkAverage(links)
         profile = texture_limits(s["texture"] for s in samples)
         link_average.model.reference = Reference(model, profile)
@@ -380,7 +400,7 @@ def train_patches(args, samples, model, threshold, existing=None, validate_epoch
             if existing is not None:
                 # Cap the public centreline supplement, preserving the native draw order for ablation.
                 count = supplement["draws_per_epoch"] if supplement else len(order)
-                public = supplement and supplement.get("version") == "public-cu-0.4.32"
+                public = supplement and supplement.get("version") in ("public-cu-0.4.32", "public-cu-0.4.33")
                 picked, existing_order = supplement_draws(existing_order, len(existing[0]), count, existing_rng, public)
                 other = [(True, picked[offset:offset+batch_size]) for offset in range(0,len(picked),batch_size)]
                 if public:

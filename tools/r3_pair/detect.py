@@ -15,6 +15,7 @@ so a standalone run refuses other weights too. The CNN reads contrast.pgm as giv
 multi-distance refinement can reuse this input with its reference decoder on unfamiliar fields.
 """
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -57,7 +58,9 @@ def main():
     labels = segment(boundary_scores(cnn, contrast), image, roi.reshape(contrast.shape),
                      links=links, contrast=contrast, trace=trace)
     if links is not None:
-        print({"multiscale": "네 거리의 가로·세로 경계로 소형 결정립을 보정했습니다.",
+        print({"cu_microscope": "0.4.33 실제 Cu 현미경 영상으로 학습한 경계 모델을 사용했습니다.",
+               "cu_affinities": "0.4.33 다중 거리 인접 화소 모델로 결정립을 분리했습니다.",
+               "multiscale": "네 거리의 가로·세로 경계로 소형 결정립을 보정했습니다.",
                "reference_texture": "훈련 영상의 밝기 변화 범위를 벗어나 시작 R3를 사용했습니다.",
                "reference_fragmentation": "과분할 위험이 커 시작 R3를 사용했습니다.",
                "standard": "R3 기본 구분을 유지했습니다."}[trace["route"]], flush=True)
@@ -68,7 +71,11 @@ def main():
     digest = cnn.starting_checkpoint_sha256
     origin = ("Phase 6 가중치" if digest == model["cnn"]["phase6_checkpoint_sha256"]
               else "Phase 6 DS에서 이어 학습한 가중치(Phase 6 검증 범위 밖)")
-    print(f"R3 DS + 영역 쌍 병합 {model['pair_threshold']} · {device} · {origin} {digest[:12]}", flush=True)
+    (a.work/"inference.json").write_text(json.dumps(dict(**trace, sha256=digest, device=device)), encoding="utf8")
+    if getattr(links, "cu_profile", None) is not None:
+        print(f"Cu grain 0.4.33 · {device} · {digest[:12]}", flush=True)
+    else:
+        print(f"R3 DS + 영역 쌍 병합 {model['pair_threshold']} · {device} · {origin} {digest[:12]}", flush=True)
 
 
 if __name__ == "__main__":

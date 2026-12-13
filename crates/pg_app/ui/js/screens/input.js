@@ -6,6 +6,7 @@
 
 import { h, clear } from "../lib/dom.js";
 import { errorText } from "../lib/api.js";
+import { FINAL_CU, checkpointLabel } from "./shared/edge-sensitivity.js";
 
 export const title = "1 입력";
 export const help = [
@@ -62,7 +63,10 @@ function build() {
     S.upBox = h("div", { class: "in-upload", role: "status", "aria-live": "polite" });
     S.summary = h("div", { class: "in-summary" });
     S.tools = h("div", { class: "in-tools" });
-    S.imagesSec = ui.section({ title: "이미지" }, S.dz.el, S.upBox, S.summary, S.tools);
+    S.modelNote = h("div", { class: "in-final" },
+        h("strong", { text: checkpointLabel(FINAL_CU) }), h("code", { text: FINAL_CU }),
+        h("p", { text: "다음 단계에서 경계 검출 방법을 ‘R3 DS + 영역 쌍 병합’으로 고른 뒤 가중치 파일을 확인하세요. 기본 분석은 Canny입니다." }));
+    S.imagesSec = ui.section({ title: "이미지" }, S.dz.el, S.upBox, S.summary, S.tools, S.modelNote);
     S.choiceBox = h("div", { class: "in-choice" });
     S.scaleBox = h("div", { class: "in-scale" });
     S.choiceSec = ui.section({ title: "시편과 분석" }, S.choiceBox, S.scaleBox);
@@ -93,6 +97,7 @@ function paint(v) {
         }));
     }
     S.dz.el.hidden = !collect;
+    S.modelNote.hidden = !collect || images.length > 0;
     S.tools.hidden = !collect;
     S.nextRow.hidden = !collect;
     S.choiceSec.hidden = !collect || !images.length;

@@ -25,6 +25,7 @@ fn run(full: bool) -> SessionResult<Value> {
     cmd.args(["-E", "-P", "-B", "-X", "utf8"]).arg(script)
         .arg("--runner").arg(preprocess_path(&dir))
         .arg("--model-dir").arg(checkpoint_dir()?.parent().unwrap_or(&dir))
+        .arg("--final-sha256").arg(FINAL_SHA.trim())
         .arg("--output").arg(&output)
         .current_dir(&work.dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     if full {

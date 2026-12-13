@@ -3,6 +3,7 @@ import { h } from "./lib/dom.js";
 import { framedBlob } from "./screens/results/grain-edits.js";
 import { openGrainEditor } from "./screens/results/grain-editor.js";
 import { readReviewedSamples, conflict, validateSamples } from "./screens/results/reviewed-sample.js";
+import { checkpointLabel, FINAL_CU } from "./screens/shared/edge-sensitivity.js";
 import { mountEvaluation } from "./evaluation.js";
 import { mountDiagnostics } from "./lib/diagnostics.js";
 
@@ -36,6 +37,7 @@ function modelRequest(id) {
 function selectionNote(id) {
     const {model, checkpoint} = modelRequest(id);
     const goal = " 경계 F1과 약한 경계·크기별 재현율, 과병합·과분할, 측정 오차, 결정립 F1로 최적 epoch을 고릅니다.";
+    if (checkpoint === FINAL_CU) return "시작 파일은 "+FINAL_CU+"입니다. 추가 학습 모델은 별도로 저장하며 최종 모델 원본은 유지합니다."+goal;
     if (checkpoint === "r3-ds384.pt") return "R3 DS 영역 쌍 병합(0.40 고정) 후 1·3·6·12화소 거리의 경계 보정 전후를 검증합니다."+goal;
     if (checkpoint?.startsWith("local/")) return "가중치를 확인한 뒤 호환 R3 DS는 영역 쌍 병합, 그 외에는 S5로 검증합니다."+goal;
     return (model === "local-unet" ? "처음부터 학습한 U-Net을" : "학습한 모델을")+" S5로 검증합니다."+goal;
@@ -48,11 +50,10 @@ async function refreshCheckpoints() {
         for (const id of ["w-model", "architecture"]) {
             const select = el(id);
             const previous = select.value;
-            const recommended = files.includes("r3-ds384.pt") ? "checkpoint:r3-ds384.pt" : previous;
+            const recommended = files.includes(FINAL_CU) ? "checkpoint:"+FINAL_CU : previous;
             const options = [...select.options].filter(option => !option.value.startsWith("checkpoint:"));
             for (const key of files) {
-                const name = key === "r3-ds384.pt" ? "R3 DS 384 · 배포 기준" :
-                    key === "r3-convnext384.pt" ? "R3 ConvNeXt 384 · 비교용" : key.replace(/^local\/[a-f0-9]{64}--/, "내 모델 · ");
+                const name = key.startsWith("local/") ? "내 모델 · "+checkpointLabel(key) : checkpointLabel(key);
                 options.push(new Option(name, "checkpoint:"+key));
             }
             if (previous.startsWith("checkpoint:") && !files.includes(previous.slice(11))) {
@@ -64,7 +65,8 @@ async function refreshCheckpoints() {
             select.value = loadedCatalog || select.dataset.chosen ? previous : recommended;
         }
         loadedCatalog = true;
-        el("checkpoint-status").textContent = files.includes("r3-ds384.pt") ? "" : "R3 가중치는 배포 ZIP의 cu-ds-model 폴더에서 읽습니다.";
+        el("checkpoint-status").textContent = files.includes(FINAL_CU) ? "" :
+            "0.4.33 최종 모델을 찾지 못했습니다. 배포 ZIP의 cu-0.4.33 폴더를 확인하세요.";
     } catch (error) {
         el("checkpoint-status").textContent = "가중치 목록을 읽지 못했습니다. "+errorText(error);
     }
@@ -217,8 +219,8 @@ function render() {
     renderList("train");
     renderList("tune");
     renderList("test");
-    const publicCount = Math.min(681, 2*listOf("train").length);
-    el("public-patch-count").textContent = publicCount ? "681개 중 회차마다 "+publicCount+"개를 추가합니다. " : "";
+    const publicCount = Math.min(769, 2*listOf("train").length);
+    el("public-patch-count").textContent = publicCount ? "769개 중 회차마다 "+publicCount+"개를 추가합니다. " : "";
     el("split-summary").textContent = Object.keys(splitNames).map(k=>splitNames[k]+" "+listOf(k).length+"개").join(" · ");
     el("bundle-note").textContent = samples.size && ["train","tune","test"].every(k=>listOf(k).length)
         ? "세 분할을 포함한 ZIP으로 저장할 수 있습니다."
@@ -394,7 +396,8 @@ function renderResult() {
     const comparison = pair ? epochComparison(validation.epoch_comparison) : "";
     el("epoch-note").textContent = comparison;
     el("epoch-note").hidden = !comparison;
-    const startName = pair ? "R3 DS" : result.checkpoint || result.architecture;
+    const startName = job.checkpoint ? checkpointLabel(job.checkpoint) :
+        pair ? "R3 DS" : result.checkpoint || result.architecture;
     const rows = [["Canny 40", canny, ""], ["학습 전 "+startName+cutoff(validation.before_threshold), before, ""],
         ["학습 후 "+(pair ? "R3 DS" : result.architecture)+cutoff(validation.threshold), trained, "is-trained"]].filter(row => row[1]);
     el("result-rows").replaceChildren(...rows.map(([name, m, cls]) => h("tr", {class:cls}, h("th", {scope:"row", text:name}),
@@ -414,7 +417,7 @@ function renderResult() {
         + (trained.size_recall ? "최적 epoch은 검증용 자료에서만 선정했습니다." :
            pair ? "Die별 개수·중앙 직경 오차의 평균이 가장 작은 epoch을 저장했습니다."
             : "검증 데이터에서 임계값을 골랐기 때문에 학습 후 점수가 높게 나올 수 있습니다.")
-        + (result.existing_dataset?.version === "public-cu-0.4.32" ?
+        + (["public-cu-0.4.32", "public-cu-0.4.33"].includes(result.existing_dataset?.version) ?
            " 공개 구리 패치 "+result.existing_dataset.draws_per_epoch+"개를 매 epoch 훈련에만 추가했습니다." : "")
         + (validation.dies < 2 ? " 검증 Die가 1개뿐이라 점수가 크게 흔들릴 수 있습니다." : "")
         + " 회사 적용 여부는 최종 평가 Die에서 배포 폴더의 R3-회사학습.md에 따라 점검하세요."

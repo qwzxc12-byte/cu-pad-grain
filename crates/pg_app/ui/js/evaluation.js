@@ -1,7 +1,7 @@
 import { errorText } from "./lib/api.js";
 import { framedBlob } from "./screens/results/grain-edits.js";
 import { readReviewedSamples, validateSamples } from "./screens/results/reviewed-sample.js";
-import { checkpointLabel } from "./screens/shared/edge-sensitivity.js";
+import { checkpointLabel, FINAL_CU } from "./screens/shared/edge-sensitivity.js";
 import { mountEvaluationReport } from "./evaluation-report.js";
 
 const el = id => document.getElementById(id);
@@ -56,7 +56,7 @@ export function mountEvaluation(api, context, onBusy) {
         const key = JSON.stringify([files,trained,pair]);
         if (key===listKey) return;
         listKey = key;
-        const catalog = files.filter(k=>!pair || !unavailableForPair.has(k));
+        const catalog = files.filter(k=>pair ? !unavailableForPair.has(k) : k!==FINAL_CU);
         for (const side of sides) {
             const box = el("eval-"+side);
             const choices = catalog.map(k=>new Option(checkpointLabel(k),"catalog:"+k));
@@ -66,12 +66,13 @@ export function mountEvaluation(api, context, onBusy) {
             }
             const previous = box.value;
             const base = baselineKey(job, catalog, pair);
-            const preferred = side==="before" ? base : runKey;
+            const preferred = side==="before" ? base :
+                !trained && pair && catalog.includes(FINAL_CU) ? "catalog:"+FINAL_CU : runKey;
             const next = manual.has(side) ? previous : preferred;
             box.replaceChildren(new Option("가중치 선택",""),...choices,new Option("내 PC에서 .pt 열기","file"));
             box.value = [...box.options].some(o=>o.value===next) ? next : manual.has(side) ? "" : "file";
         }
-        el("eval-method").textContent = pair ? "R3 DS 배포 모델과 호환되는 후속 DS를 비교합니다. 병합 기준은 0.40으로 고정합니다." :
+        el("eval-method").textContent = pair ? "같은 영상으로 비교합니다. 0.4.33은 영상 특성에 따라 학습 모델을 선택하며 영역 쌍 병합 시 문턱은 0.40입니다." :
             "각 가중치에 저장된 경계 임계값을 적용합니다. 최종 평가 영상으로 임계값을 조절하지 않습니다.";
     }
 

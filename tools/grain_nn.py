@@ -37,6 +37,7 @@ WEAK_IMAGE_FLOOR = 0.2
 CALIBRATED_CUTOFF = 0.65
 EXISTING_FORMAT = "astra-reviewed-centerline-patches/v1"
 PUBLIC_CU_SHA256 = "180417fcd72ee30a063ac697a3cc26adea8fa34bc7975f04b39dd7aa6bea564c"
+MICRO_CU_SHA256 = "90dea72b5562bdd681ecbf8c1e41bf3bf59a8e4b521caec639a36f67ee987db2"
 SIZE_WEIGHTS = {"small": 2, "middle": 1, "large": 1}
 SELECTION = (
     "complete tune measurements only. Minimize weighted loss: 20% final boundary F1 deficit at 2 px, "
@@ -1044,10 +1045,11 @@ def read_existing_patches(archive, *, bundled=False):
     with archive.open("rb") as handle:
         source = archive
         if bundled:
-            payload = handle.read(4 << 20)
+            payload = handle.read((8 << 20)+1)
             digest.update(payload)
-            if digest.hexdigest() != PUBLIC_CU_SHA256:
-                raise ValueError("배포한 공개 구리 학습 ZIP과 SHA-256이 다릅니다. 0.4.32 원본을 확인하세요.")
+            allowed = {MICRO_CU_SHA256} if bundled == "microscope" else {MICRO_CU_SHA256, PUBLIC_CU_SHA256}
+            if len(payload) > 8 << 20 or digest.hexdigest() not in allowed:
+                raise ValueError("배포한 공개 구리 학습 ZIP과 SHA-256이 다릅니다. 배포 파일을 확인하세요.")
             source = io.BytesIO(payload)
         else:
             for block in iter(lambda: handle.read(1 << 20), b""):
@@ -1092,7 +1094,7 @@ def read_existing_patches(archive, *, bundled=False):
         groups[row["group"]] = groups.get(row["group"], 0) + 1
     summary = {"file": archive.name, "sha256": digest.hexdigest(), "train_count": len(rows), "groups": groups,
                "split_lineage": archive_lineage}
-    if data.get("version") == "public-cu-0.4.32":
+    if data.get("version") in ("public-cu-0.4.32", "public-cu-0.4.33"):
         if (any(s["split"] != "train" for s in all_rows) or np.any(labels[:, 0] > labels[:, 1]) or
                 np.any(labels[:, 2] > labels[:, 0]) or not labels[:, 0].any()):
             raise ValueError("공개 구리 경계 자료의 학습 분할, 유효 영역과 약한 경계 표시를 확인하세요.")
@@ -1118,7 +1120,13 @@ def pair_sample(row, work, probability, panel=None, *, links=None, unrefined=Non
         raise ValueError("R3 검증은 검증용(tune) 샘플만 사용할 수 있습니다.")
     roi, valid, truth = labeled_region(row)
     raw = read_gray(row["path"] / "image.pgm")
-    pred = segment(probability, raw, roi)
+    trace = {"route": "standard"}
+    if getattr(links, "cu_profile", None) is not None:
+        # Preserve the selected model's full route when scoring a retraining baseline.
+        pred = segment(probability, raw, roi, links=links, contrast=read_gray(work/"contrast.pgm"), trace=trace)
+        links = None
+    else:
+        pred = segment(probability, raw, roi)
     weak = optional_mask(row["path"] / "weak.pgm", roi.shape)
     area = pixel_area_nm2(row)
 
@@ -1130,7 +1138,6 @@ def pair_sample(row, work, probability, panel=None, *, links=None, unrefined=Non
             values["size_recall"] = size_counts(o, area, row["size_limits_nm"])
         return {"id": row["id"], "die": row["die"], "metrics": values}
 
-    trace = {"route": "standard"}
     if links is not None:
         from grain_links import refine
         if unrefined is not None:
@@ -1287,7 +1294,7 @@ def train_from_window(args):
         raise ValueError("훈련과 독립된 검증용(tune) 샘플이 필요합니다.")
     if args.existing_dataset and not (args.ds_checkpoint or (args.ds_base and args.ds_head)):
         raise ValueError("기존 학습자료는 DS 또는 ConvNeXt 전이학습에서만 지원합니다.")
-    existing, existing_summary = (read_existing_patches(args.existing_dataset, bundled=request.get("public_cu", False))
+    existing, existing_summary = (read_existing_patches(args.existing_dataset, bundled="microscope" if request.get("public_cu") else False)
                                   if args.existing_dataset
                                   else (None, None))
     split_history = merge(lineage(rows), existing_summary.pop("split_lineage") if existing_summary else {})
@@ -1295,7 +1302,7 @@ def train_from_window(args):
     print(f"{gpu} · 훈련 {len(training)}개 · 검증 {len(validation)}개 · {args.epochs} epochs", flush=True)
     if existing_summary:
         draws = len(training) * 8
-        if existing_summary.get("version") == "public-cu-0.4.32":
+        if existing_summary.get("version") in ("public-cu-0.4.32", "public-cu-0.4.33"):
             draws = min(len(training) * 2, existing_summary["train_count"])
         existing_summary["draws_per_epoch"] = draws
         print(f"기존 자료 {existing_summary['train_count']}개 중 매 epoch {draws}개를 훈련에만 사용합니다.", flush=True)

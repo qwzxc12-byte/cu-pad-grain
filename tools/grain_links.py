@@ -160,7 +160,7 @@ def supported_interfaces(base, scores, adjacent):
     return keep[:len(pairs[0])], keep[len(pairs[0]):]
 
 
-def _cores(base, scores):
+def _cores(base, scores, *, core=.10, singleton=.56):
     """Put crossing costs between pixel centres. Do not cut across a background pixel."""
     from scipy import ndimage
     from skimage.segmentation import watershed
@@ -186,7 +186,7 @@ def _cores(base, scores):
         confidence[shared] = np.where(supported[axis], 1., confidence[shared])
         cost = cut + .15 * (wide[axis][a]-cut) + .14 * prior * confidence
         surface[mid][valid] = cost[valid]
-    markers, count = ndimage.label(surface < .10)
+    markers, count = ndimage.label(surface < core)
     centres = markers[::2, ::2]
     areas = np.bincount(centres.ravel(), minlength=count+1)
     boundary = np.zeros(count+1)
@@ -203,7 +203,7 @@ def _cores(base, scores):
         cost = near[axis][a] + .04 * (base[a] != base[b])
         surface[mid][valid] = cost[valid]
     # A tiny isolated island without an observable perimeter carries no merge evidence.
-    keep = (areas >= 6) | ((areas >= 2) & (length > 0)) | (boundary >= .56 * np.maximum(1., length))
+    keep = (areas >= 6) | ((areas >= 2) & (length > 0)) | (boundary >= singleton * np.maximum(1., length))
     keep[0] = False
     if not keep.any():
         return np.zeros_like(base, dtype=np.int32)

@@ -17,9 +17,9 @@ export function mountDiagnostics(api, onBusy = () => {}) {
         const ready = state === "ready";
         const busy = state === "checking";
         trigger.dataset.state = state;
-        trigger.textContent = busy ? "AI 진단 중" : ready ? "R3 환경 정상" : "AI 환경 확인 필요";
+        trigger.textContent = busy ? "AI 진단 중" : ready ? "AI 환경 정상" : "AI 환경 확인 필요";
         summary.textContent = message || (busy ? "이 PC의 Python과 GPU를 확인하고 있습니다. 창을 닫아도 진단은 계속됩니다."
-            : ready ? "R3 분석에 필요한 환경을 확인했습니다. 실제 모델 추론은 분석할 때 실행됩니다."
+            : ready ? "최종 모델과 R3 기준 모델의 파일을 확인했습니다. 분석을 시작할 때 선택한 가중치로 추론합니다."
             : "실패한 항목을 확인하고 다시 진단하세요. 기본 Canny 분석은 계속 사용할 수 있습니다.");
         list.replaceChildren(...checks.flatMap(({ name, ok, detail }) => [
             h("dt", { class: ok ? "is-ok" : "is-error", text: name + (ok ? " 통과" : " 실패") }),

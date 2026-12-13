@@ -71,12 +71,19 @@ function showHeadline(status) {
     const {before,after} = r.die_macro;
     showBoundaryGoal(r);
     const m = r.checkpoints;
-    const method = r.mode==="pair" ? "R3 DS · 병합 "+r.pair_threshold.toFixed(2) :
+    const method = r.mode==="pair" ? "Cu 분석 · 영역 쌍 병합 문턱 "+r.pair_threshold.toFixed(2) :
         "S5 · 문턱 "+m.before.s5_threshold.toFixed(2)+" / "+m.after.s5_threshold.toFixed(2);
     el("eval-info").textContent = [r.source==="synthetic" ? "합성" : "실측", "최종 평가 "+before.images+"장",
         "Die "+before.dies+"개", method, r.device.toUpperCase()].join(" · ");
+    function modelDetail(key) {
+        const routes = r.inference_routes?.[key];
+        if (routes?.cu_microscope || routes?.cu_affinities) {
+            return " · 현미경 경계 "+(routes.cu_microscope || 0)+"장 · 인접 화소 "+(routes.cu_affinities || 0)+"장";
+        }
+        return m[key].pair_refinement && m[key].pair_refinement!=="none" ? " · 인접 화소 경계 보정" : "";
+    }
     el("eval-model-names").replaceChildren(...pairs.map(key =>
-        h("div",{},h("b",{text:names[key]}),h("span",{text:m[key].file+(m[key].pair_refinement && m[key].pair_refinement!=="none" ? " · 인접 화소 경계 보정" : "")}),h("code",{text:m[key].sha256.slice(0,10)}))));
+        h("div",{},h("b",{text:names[key]}),h("span",{text:m[key].file+modelDetail(key)}),h("code",{text:m[key].sha256.slice(0,10)}))));
     el("eval-notice").classList.toggle("is-review", r.decision.status==="review");
     const trend = direction[r.decision.trend];
     el("eval-verdict").textContent = "전체 지표 "+trend+" · "+(r.decision.status==="review" ?

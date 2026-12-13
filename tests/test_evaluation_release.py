@@ -22,6 +22,7 @@ def frame(header, *sections):
 
 @unittest.skipUnless(os.environ.get("CU_TEST_EVALUATION") == "1", "requires local Windows release")
 class EvaluationRelease(unittest.TestCase):
+    release = "0.4.32"
     def setUp(self):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -31,7 +32,7 @@ class EvaluationRelease(unittest.TestCase):
         self.header = dict(source="dataset", mode="pair", sizes=[len(self.data)],
                            before=dict(kind="catalog", key="r3-ds384.pt"),
                            after=dict(kind="catalog", key="r3-ds384.pt"))
-        app = ROOT/"dist/cu-pad-grain-0.4.32.exe"
+        app = ROOT/f"dist/cu-pad-grain-{self.release}.exe"
         self.server = subprocess.Popen(
             [app, "--training", "--no-browser", "--port", "0", "--threads", "2"],
             env=dict(os.environ,LOCALAPPDATA=str(self.root)),

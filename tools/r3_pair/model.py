@@ -87,6 +87,11 @@ def predict(model, X):
         raise ValueError("Pair features must be finite")
     raw = expit((scaled @ model["coef"].T + model["intercept"]).reshape(-1))
     calibrated = expit((logit(raw) @ model["calibrator_coef"].T + model["calibrator_intercept"]).reshape(-1))
+    correction = model.get("cu_merge")
+    if correction is not None:
+        weights, bias, strength = correction
+        adjustment = np.clip((np.clip(scaled, -3., 3.) @ weights + bias)*strength, -3., 3.)
+        calibrated = expit(logit(calibrated).ravel()+adjustment)
     return calibrated, raw
 
 
@@ -146,6 +151,16 @@ def segment(prob, image, roi, *, links=None, contrast=None, trace=None):
         trace["route"] = "standard"
     if not roi.any():
         return np.zeros(prob.shape, np.uint32)
+    if getattr(links, "cu_profile", None) is not None:
+        from grain_cu import native_regions
+        result = native_regions(links, image, roi, trace)
+        if result is not None:
+            return result
+        from grain_contours import contours
+        prob = np.clip(.55 * prob + .45 * contours(links.cu_contour, image), 0., 1.)
+        # Never modify the cached v1/v2 classifier when adjusting a v3 map.
+        model = dict(model, cu_merge=getattr(links, "cu_merge", None))
+        links = None
     regions = watershed_regions(prob, roi, model["h"], model["sigma"])
     graph = RegionGraph(regions, field_context(image, roi, prob, run_lines(prob, regions)))
     merge_sequence(graph, model, stop=model["pair_threshold"])

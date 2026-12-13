@@ -12,6 +12,8 @@ use pg_session::{EdgeMethod, SessionError, SessionResult};
 use pg_session::session::{BoundaryCheckpoint, CheckpointDetector};
 
 const WORKER: &str = include_str!("../../../tools/grain_nn.py");
+const FINAL_FILE: &str = "cu-grain-0.4.33-final.pt";
+const FINAL_SHA: &str = include_str!("../../../models/cu-0.4.33/final.sha256");
 mod diagnostics;
 mod evaluation;
 
@@ -31,7 +33,7 @@ fn sample_dataset(dir: &Path) -> Option<PathBuf> {
 }
 
 fn public_cu(dir: &Path) -> Option<PathBuf> {
-    let file = dir.join(concat!("Cu-grain-public-boundaries-", env!("CARGO_PKG_VERSION"), ".zip"));
+    let file = dir.join(concat!("Cu-grain-real-boundaries-", env!("CARGO_PKG_VERSION"), ".zip"));
     file.is_file().then_some(file)
 }
 
@@ -173,11 +175,19 @@ fn checkpoint_dir() -> SessionResult<PathBuf> {
 fn checkpoint_catalog() -> std::collections::BTreeMap<String, PathBuf> {
     let mut entries = std::collections::BTreeMap::new();
     let library = user_data_dir().join("checkpoints");
+    // Use a versioned folder outside the shared R3 catalog. A previous release
+    // must never advertise an incompatible checkpoint as a local R3 file.
+    if let Some(path) = checkpoint_dir().ok().and_then(|dir| {
+        dir.parent()?.parent().map(|dist| dist.join("cu-0.4.33").join(FINAL_FILE))
+    }).filter(|file| file.is_file()) {
+        entries.insert(FINAL_FILE.to_owned(), path);
+    }
     for (prefix, folder) in [("", checkpoint_dir().ok()), ("local/", Some(library))] {
         let Some(files) = folder.and_then(|dir| fs::read_dir(dir).ok()) else { continue };
         for item in files.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_file())) {
             if let Ok(name) = item.file_name().into_string()
                 && name.to_ascii_lowercase().ends_with(".pt")
+                && !name.eq_ignore_ascii_case(FINAL_FILE)
             {
                 entries.insert(format!("{prefix}{name}"), item.path());
             }
@@ -223,6 +233,9 @@ fn write_modules(dir: &Path) -> SessionResult<()> {
     for (name,source) in [
         ("grain_nn.py",WORKER),
         ("grain_links.py", include_str!("../../../tools/grain_links.py")),
+        ("grain_cu.py", include_str!("../../../tools/grain_cu.py")),
+        ("grain_contours.py", include_str!("../../../tools/grain_contours.py")),
+        ("cu_affinity.py", include_str!("../../../tools/cu_affinity.py")),
         ("grain_splits.py", include_str!("../../../tools/grain_splits.py")),
         ("grain_public_splits.json", include_str!("../../../tools/grain_public_splits.json")),
         ("label192/arch192.py",include_str!("../../../tools/label192/arch192.py")),
@@ -414,7 +427,17 @@ impl CheckpointCopy {
             return Err(SessionError::bad_request("가중치를 복사하는 동안 파일 크기가 바뀌었습니다."));
         }
         drop(output);
-        Self::open(work)
+        let copy = Self::open(work)?;
+        if source.file_name().is_some_and(|name| name.eq_ignore_ascii_case(FINAL_FILE)) {
+            let expected = FINAL_SHA.trim();
+            let actual = pg_input::sha256_hex(&fs::read(copy.path()).map_err(io_error)?);
+            if actual != expected {
+                return Err(SessionError::bad_request(
+                    "0.4.33 최종 모델의 SHA-256이 다릅니다. 배포본의 cu-0.4.33 폴더에서 원본을 복원하세요."
+                ));
+            }
+        }
+        Ok(copy)
     }
 
     fn reader(path: &Path) -> SessionResult<File> {

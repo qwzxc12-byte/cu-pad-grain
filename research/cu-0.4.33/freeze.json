@@ -1,0 +1,115 @@
+{
+  "time": "2026-12-13T15:12:06.952440+00:00",
+  "inputs": {
+    "tools/grain_nn.py": "7bb406f941558a18339c2da13f0f3491b1de1ccbfd32523ca10c9de3f499e452",
+    "tools/grain_annotation.py": "5e75d252724b23ffd13b2451fba7779f7dea43faa8d0bea6bfbfb4053584b1ab",
+    "tools/grain_contours.py": "9959bafcb2fdf3233b06b2764c58c279c1ccd0f45118475d497f9e25421483b7",
+    "tools/grain_cu.py": "2bc8c8f2ca4cd039419094f29b3adeab0e95895775891728940285ea1d4f0c6b",
+    "tools/grain_links.py": "72bd32c7b5bb04e99bce5780948c66fa1fb287b53565e87cb4305246876c95dc",
+    "tools/cu_affinity.py": "bfc0c95072cb2f28be0fc6355af9c69fd4a65dd475570b3fcd5eb3590a0adc2b",
+    "tools/grain_splits.py": "0a06f8c19174d9ac6956ed446875eb81ca4e1ef7568f8ce6f582e73639b8fa31",
+    "tools/train_cu_links.py": "5ab10879c00b1896622093ca75f28798e784849c8b88b6728201d6edd7b753c8",
+    "tools/audit_public_boundaries.py": "d6873cdad3aac9015a5842da79c30374059963e023068a22963f160d067cb2fc",
+    "tools/audit_cu_probes.py": "30302e4366ffd9e5d77e72bbc901bd18e0812d3ace6cbb798ce14f1964739f89",
+    "tools/audit_grain_contacts.py": "f508bb517c630d5deba68800a5cd5b21b7fcc1d3282cb53402d421a816bbb345",
+    "tools/benchmark_small_grains.py": "147e359c4607ebcd2426ca0ca4f203140a77c42107a1ac1e2aae1dc4cf817b19",
+    "tools/cu_microscopy.py": "0cd53e4a3eb4aaf6d8a0bbd82937db741ef707478ffed29a55d9e877bbf0a17e",
+    "tools/label192/common192.py": "363be775df21b6ce9cf926b0ed488f0f4af29053aa74d265f7dbb248174fd840",
+    "tools/evaluate_cu33.py": "61e5ac287fe34a31060267161dfd5b884a679d20bbe96a7bbe1b85836c3a2fab",
+    "tools/freeze_cu_model.py": "11f91843965ffd75cad1f906ac6585dd4f2b8697c018e770ba1272a8a5a998ee",
+    "tools/r3_pair/__init__.py": "bda321b8a31b5b949a47227df56703f09361ae7e02a4e740143617382849aed1",
+    "tools/r3_pair/detect.py": "59ac02343e37711edcf560f39ff814308aca26870c40084ab9d293535bbfa203",
+    "tools/r3_pair/export_model.py": "4fb09e4d5978cdb412e09c44ccbee1750310c3ec66fe3879e012d820e51dad36",
+    "tools/r3_pair/graph.py": "195754261e8c2300ee81988ae7e5063ab0f4dc056093fd4b4023b63cdd97247a",
+    "tools/r3_pair/model.py": "2a0450ccb49e828991149a095265d42b05451b70e7fbb06389dd662a12e54dcf",
+    "tools/r3_pair/regions.py": "d3f1559692f69367c11a6d2f8c7ae5a3af96125ba25b2cc83393f82638c10e2c",
+    "tools/r3_pair/verify_official.py": "cfca3294a63d1a51edc6a11b492d6b62e04c8d5ae0c2682b5879f33dcd0cae3e",
+    "dist/cu-0.4.33/cu-grain-0.4.33-final.pt": "24c1d0f0a6514b1e959c60d6a04941bc0350ccbfbd48eec41b3c90342ffd1358",
+    "dist/cu-ds-model/checkpoints/r3-ds384.pt": "8fd592b7127aec6eb057455bf4aad46b26ccfa147d7171175f87704993e8db9f",
+    "target/verification-0.4.32/models/r3-0.4.32-720-public-20261201.pt": "fd6cc419a14f2dd04e91fc20e4b40df19d92032f5fbd1b0653cda0f69859de48",
+    "target/verification-0.4.32/models/r3-0.4.31-72-20261201.pt": "5fed7358aefc3997992a9541181fe77c742f7be4840d3c36de678eb91534fb5b",
+    "target/verification-0.4.32/models/r3-real-near-control-20261201.pt": "ae7d1dcf9d5cb2435500202fd1cfa02af699e17ee9a129f399b25abd7ef28267",
+    "dist/cu-grain-preprocess-0.4.33.exe": "820e45056d5d4ad7a310dd71682ea42d1eabab78c6db4eb4b81665c75fc493b5",
+    "dist/Cu-grain-label192-dataset.zip": "c979e290f85a61e706e8b50236fc1933784bda0759281ffb439de1dcecccd0b6",
+    "dist/Cu-grain-real-boundaries-0.4.33.zip": "90dea72b5562bdd681ecbf8c1e41bf3bf59a8e4b521caec639a36f67ee987db2",
+    "target/verification-0.4.32/expanded.zip": "e8ba8b3e964d21e0abd11e0f358a60af98d01d8fff64ee79018d870e51ec5b08",
+    "target/verification-0.4.32/benchmark.zip": "4d8a46acff3d2104bc6c108befeaebb3dc370c73d61aaa47eb473e2fb5519b00",
+    "tools/r3_pair/pair-lr-ds-fold0.json": "de156a236462c4d985d9820c305d2a57096a53cd7a73010bb633c5e73a11fe7f",
+    "research/cu-0.4.33/sources.json": "4139c51b4ed3bd6bbe5871d41eaafd3ef6f6e83d87db90ae8dba8e6a9790224f",
+    "research/cu-0.4.33/contacts.json": "f3d1067dbe43e3c439ed3413c8599417927dc914c9cfeceb9ed1cebc2a7f1b10",
+    "research/cu-0.4.33/annotations.json": "8a390c4f641efdb8b5d5cb71237de90df5df5e0096259d31ab5e9a0427cb71a4",
+    "research/cu-0.4.33/protocol.md": "c80889a2a2565a1688d7b83a3a7ae6edd17ef26e03c7e2b787302324939e589c",
+    "research/cu-0.4.33/selection.md": "1e2a2735d0cb4b8bb5204e0d6e4f9db9536b3ce3d30367a6b1053ca46aa68bc9"
+  },
+  "synthetic": [
+    3361000,
+    3361107
+  ],
+  "dev": {
+    "model": "24c1d0f0a6514b1e959c60d6a04941bc0350ccbfbd48eec41b3c90342ffd1358",
+    "pass_check": true,
+    "paper": {
+      "f1": 0.9028318675453721,
+      "precision": 0.9084566398157614,
+      "recall": 0.8972813933377782,
+      "weak_recall": 0.6997315622870555
+    },
+    "synth": {
+      "count_error": 0.09841594830584767,
+      "size_error": 0.07355132300786417,
+      "instance_f1_50": 0.6667004882131621,
+      "final_f1": 0.9383536617566299,
+      "images": 18,
+      "ecd_measured": 18,
+      "ecd_missing": 0,
+      "no_detection": 0,
+      "ecd_coverage": 1.0,
+      "mean_count_size_error": 0.08598363565685592,
+      "size_recall": {
+        "d10_nm": 36.1081333470564,
+        "d90_nm": 203.38034040964422,
+        "predicted": 4004,
+        "merged": 736,
+        "over_split": 789,
+        "merge_excess": 1127,
+        "split_excess": 1026,
+        "small": {
+          "reviewed": 393,
+          "matched": 95,
+          "recall": 0.24173027989821882
+        },
+        "middle": {
+          "reviewed": 3457,
+          "matched": 2382,
+          "recall": 0.6890367370552503
+        },
+        "large": {
+          "reviewed": 426,
+          "matched": 354,
+          "recall": 0.8309859154929577
+        },
+        "reviewed": 4276,
+        "weighted_recall": 0.5008708030861615,
+        "merge_excess_rate": 0.2635640785781104,
+        "split_excess_rate": 0.23994387277829748,
+        "merged_rate": 0.1838161838161838,
+        "over_split_rate": 0.18451824134705333
+      },
+      "final_f1_1px": 0.8863234512232925,
+      "final_weak_recall": 0.8732879310983963,
+      "weak_dies": 18,
+      "weak_pixels": 7424,
+      "selection_loss": 0.21032462639466748
+    },
+    "checks": [
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  }
+}
