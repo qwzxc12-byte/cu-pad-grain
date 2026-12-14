@@ -1,0 +1,115 @@
+{
+  "meta": {
+    "url": "https://mdpi-res.com/materials/materials-15-00937/article_deploy/html/images/materials-15-00937-g009.png",
+    "file": "materials-15-00937-g009.png",
+    "doi": "10.3390/ma15030937",
+    "figure": "9",
+    "title": "Interfacial Characterization of Low-Temperature Cu-to-Cu Direct Bonding with Chemical Mechanical Planarized Nanotwinned Cu Films",
+    "license": "https://creativecommons.org/licenses/by/4.0/",
+    "authors": [
+      "Po-Fan Lin",
+      "Dinh-Phuc Tran",
+      "Hung-Che Liu",
+      "Yi-Yi Li",
+      "Chih Chen"
+    ],
+    "year": 2022,
+    "sha256": "d03d1075f7f05dde464b0e81004edbf87d207ab8e800f611b505c1de17c8bc77"
+  },
+  "fields": {
+    "Yt": {
+      "offsets": [
+        [
+          54,
+          14
+        ],
+        [
+          354,
+          14
+        ]
+      ]
+    },
+    "Yl": {
+      "offsets": [
+        [
+          44,
+          21
+        ]
+      ]
+    },
+    "ChL": {
+      "offsets": [
+        [
+          36,
+          29
+        ]
+      ]
+    },
+    "ChR": {
+      "offsets": [
+        [
+          55,
+          34
+        ]
+      ]
+    },
+    "LeB": {
+      "offsets": [
+        [
+          78,
+          2
+        ]
+      ]
+    },
+    "LeF": {
+      "offsets": [
+        [
+          33,
+          39
+        ],
+        [
+          33,
+          309
+        ]
+      ]
+    },
+    "LinA": {
+      "xywh": [
+        48,
+        150,
+        1600,
+        840
+      ],
+      "panel": "a",
+      "offsets": [
+        [
+          304,
+          114
+        ],
+        [
+          1104,
+          534
+        ]
+      ]
+    },
+    "LinB": {
+      "xywh": [
+        1704,
+        150,
+        1600,
+        840
+      ],
+      "panel": "b",
+      "offsets": [
+        [
+          304,
+          114
+        ],
+        [
+          1104,
+          534
+        ]
+      ]
+    }
+  }
+}

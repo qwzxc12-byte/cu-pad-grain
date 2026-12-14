@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>@@TITLE@@ · Cu Grain</title>
+<style>@@STYLE@@</style>
+</head>
+<body>
+<a href="#main" class="skip">본문 바로가기</a>
+<header><div class="width mast">
+ <div class="brand"><svg width="29" height="30" viewBox="0 0 29 30" fill="none" aria-hidden="true"><path stroke="currentColor" stroke-width="1.7" d="m4 6 13-4 9 7-2 14-10 5-11-7zM4 6l9 5 4-9m-4 9 4 8 8-4M3 21l14-2-3 9"/></svg>Cu Grain</div>
+ <span>@@VERSION@@</span>
+ <nav aria-label="보고서 목차"><a href="#scores">수치 비교</a><a href="#compare">사진 비교</a><a href="#method">판독 기준</a></nav>
+</div></header>
+<main id="main" class="width">
+<section class="intro" aria-label="핵심 결론">
+<div>
+ <p class="kicker">@@SCOPE@@</p>
+ <h1>@@TITLE@@</h1>
+ <p class="lead">@@LEAD@@</p>
+</div>
+<div class="callout"><div>@@FOCUS@@</div><strong>@@VALUE@@</strong><p>@@BASE@@</p></div>
+</section>
+<section id="scores">
+ <div class="row">
+ <div><h2>@@CHARTHEAD@@</h2><p class="sub" id="chartnote">@@CHARTNOTE@@</p></div>
+ <label for="metric" class="choose">지표 <select id="metric"></select></label>
+ </div>
+ <div id="bars" class="bars" role="group" aria-labelledby="metric" aria-describedby="chartnote"></div>
+ <div id="legendNote"></div>
+ <div id="breakouts">@@DETAILS@@</div>
+</section>
+<section id="compare" aria-labelledby="compare-label">
+ <div class="row"><div><h2 id="compare-label">같은 위치에서 비교하기</h2>
+ <p class="sub">한 화면에서 움직이면 모든 패널이 따라옵니다. 수치는 시야 전체 기준입니다.</p></div><output id="position" aria-live="polite"></output></div>
+ <div class="work">
+ <div class="toolbar">
+ <div class="pager"><button id="prev" aria-label="이전 사진">‹</button><label for="sample" class="sr-only">비교할 사진</label><select id="sample"></select><button id="next" aria-label="다음 사진">›</button></div>
+ <label class="layer">표시 <select id="layer" aria-label="오류와 정답 표시 방식"></select></label>
+ <div class="scale"><button id="out" aria-label="축소">−</button><label for="zoom" class="sr-only">확대 비율</label><input type="range" id="zoom" min="1" max="8" value="1" step=".5"><button id="in" aria-label="확대">+</button><output id="ratio" for="zoom">1×</output><button id="reset" title="원래 배율로 보기">원위치</button></div>
+ </div>
+ <div class="info"><span id="source"></span><div class="legend" id="legend"></div></div>
+ <div class="grid" id="grid" aria-busy="true" aria-live="off"></div>
+ <div class="hint"><p id="caption" aria-live="polite"></p><span>방향키로 이동 · + / −로 확대·축소 · Home으로 원위치</span></div>
+ </div>
+ <p class="sub">@@CHOICE@@</p>
+</section>
+<section id="method">
+<h2>판독 기준과 한계</h2>
+@@METHOD@@
+</section>
+<footer><span>Cu Grain · @@VERSION@@</span><span>공개 자료와 합성 자료를 사용한 오프라인 연구 보고서</span></footer>
+</main>
+<script type="application/json" id="dataset">@@DATA@@</script>
+<script>@@SCRIPT@@</script>
+</body></html>

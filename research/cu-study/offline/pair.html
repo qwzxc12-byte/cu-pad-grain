@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>두 점의 결정립 판정 · Cu Grain</title>
+<style>
+@@STYLE@@
+.casehead{max-width:908px;padding:42px 0 26px}
+.switch,.pickers{display:flex;align-items:center;flex-wrap:wrap;gap:10px 18px}
+.switch{padding-bottom:16px}
+.switch label,.pickers label{display:flex;flex-wrap:wrap;align-items:center;gap:8px 11px;font-weight:700}
+#totals{margin:4px 0 16px}
+#totals tbody tr.current{background:#e3f3ed}
+#totals tbody tr.anchor{background:#fdf0e6}
+#totals .jump{min-height:34px;background:none;border:0;border-radius:0;padding:2px 0;color:#005e56;font-size:14px;text-decoration:underline;text-underline-offset:.22em;text-align:left}
+#totals td,#totals th{font-variant-numeric:tabular-nums;padding:9px 17px}
+#totals .track{height:6px;width:100%;background:#dce5e4;display:block;margin:3px 0 1px;border-radius:2px}
+#totals .track i{display:block;background:#ad502c;height:100%;border-radius:2px}
+#totals thead th:not(:first-child){min-width:102px}
+#totals tbody th{min-width:165px}
+#compare{scroll-margin-top:10px}.pickers{margin-bottom:12px}
+.work .pager select{max-width:485px}.work .pager{width:auto}
+.work .toolbar{justify-content:space-between}
+#info{justify-content:space-between;font-variant-numeric:tabular-nums;padding:6px 0}
+#info strong{color:#ffdd88}
+figcaption{flex-wrap:wrap} figcaption .ok{color:#61edc6}figcaption .bad{color:#ffae72}
+figcaption .unknown{color:#fff3a0}
+figure.current{outline:2px solid #42ccb1;outline-offset:-1px}
+figure>div{border-top:1px solid #34494d;color:#cee2e5;padding:7px 11px;font-variant-numeric:tabular-nums;font-size:13px}
+canvas{aspect-ratio:1.74;touch-action:none;cursor:grab}
+canvas:active{cursor:grabbing}
+#empty{padding:36px 16px;text-align:center;border:1px dashed #647d82;color:#f9fefe}
+#position{font-variant-numeric:tabular-nums}
+.work button:disabled,.work select:disabled{opacity:.6;cursor:default}
+.pickers input[type=checkbox]{accent-color:#0d796d;width:18px;height:18px}
+@media(max-width:800px){
+.switch,.pickers{align-items:end}
+.switch label,.pickers label{display:grid;gap:4px}
+.switch label{flex:1}
+#mode,#group,#filter,#methodPick{min-width:0;width:100%}
+.work .pager,.work .pager select{width:100%;max-width:none}
+}
+@media(max-width:560px){
+.switch,.pickers{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
+.pickers .check{display:flex}
+#totals td,#totals th{padding:7px 10px}
+.work #info{display:grid;gap:5px}.row{align-items:start}
+}
+</style>
+</head>
+<body>
+<a href="#main" class="skip">본문 바로가기</a>
+@@MAST@@
+<main id="main" class="width">
+<section class="casehead">
+<p class="kicker">실제 사진 · 6편 · 16구역 · 406쌍</p>
+<h1>두 지점이 같은 결정립에 속할까</h1>
+<p class="lead">경계 한 줄을 놓치면 두 결정립이 하나가 되고, 내부의 띠를 잘못 자르면 개수가 늘어납니다. 사진에서 미리 표시한 두 점으로 모델이 어떤 결정을 내렸는지 확인하세요.</p>
+</section>
+<section id="scores" aria-labelledby="head">
+<div class="row"><div><h2 id="head">구역을 합치거나 나눈 횟수</h2><p class="sub">주황은 0.4.33, 초록은 선택한 비교 모델입니다. 모델 이름을 누르면 아래 마지막 패널에 표시됩니다.</p></div></div>
+<div class="switch">
+<label>사진 묶음 <select id="group"><option value="history">기존 2편 · 201쌍</option><option value="main">추가 4편 · 168쌍</option><option value="zoom">확대 구역 · 37쌍</option></select></label>
+<label>판정 위치 <select id="mode"><option value="center">중심점</option><option value="majority">3×3 다수결</option></select></label>
+</div>
+<div id="totals"></div>
+<p class="sub" id="denom"></p>
+</section>
+<section id="compare">
+<div class="row"><div><h2>같은 위치에서 비교하기</h2>
+<p class="sub">동그라미가 두 점의 위치이고 민트색 선은 모델이 나눈 경계입니다.</p></div><output id="position" aria-live="polite"></output></div>
+<div class="pickers">
+<label>비교 모델 <select id="methodPick"></select></label>
+<label>점쌍 선택 <select id="filter">
+<option value="all">전체 보기</option>
+<option value="merge">비교 모델의 과병합</option>
+<option value="split">비교 모델의 과분할</option>
+<option value="win">0.4.33보다 개선</option>
+<option value="loss">0.4.33보다 악화</option>
+<option value="unresolved">비교 모델의 미판정</option>
+<option value="weak">약한 경계만 보기</option>
+<option value="band">내부 띠만 보기</option>
+</select></label>
+<label class="check"><input type="checkbox" id="line" checked>예측 경계 표시</label>
+</div>
+<div class="work">
+<div class="toolbar">
+<div class="pager"><button id="prev" aria-label="이전 점쌍">‹</button><label for="sample" class="sr-only">비교할 점쌍</label><select id="sample"></select><button id="next" aria-label="다음 점쌍">›</button></div>
+<div class="scale"><button id="out" aria-label="축소">−</button><label class="sr-only" for="zoom">확대 비율</label><input id="zoom" type="range" min="1" max="8" step=".5" value="1"><button id="in" aria-label="확대">+</button><output id="ratio" for="zoom">1×</output><button id="reset">원위치</button></div>
+</div>
+<div id="info" class="info"><strong id="target"></strong><span id="source"></span></div>
+<div class="grid" id="grid" aria-busy="true"></div>
+<p id="empty" hidden>조건에 맞는 점쌍이 없습니다. 사진 묶음이나 점쌍 선택을 바꿔 보세요.</p>
+<div class="hint"><p id="caption" aria-live="polite"></p><span>한 패널을 끌어 함께 이동 · + / − 확대·축소 · Home 초기화</span></div>
+</div>
+<p class="sub">추론 전에 표시한 순서대로 모두 수록했습니다. 확대 구역은 별도로 선택합니다. 아래 번호는 두 점의 순서이며 모델이 달라지면 각 번호의 의미도 달라집니다.</p>
+</section>
+<section id="method"><h2>두 점을 읽는 방법과 한계</h2>@@METHOD@@</section>
+<footer><span>Cu Grain · 0.4.37</span><span>공개 사진으로 확인한 오프라인 연구 결과</span></footer>
+</main>
+<script type="application/json" id="dataset">@@DATA@@</script>
+<script>@@SCRIPT@@</script>
+</body>
+</html>

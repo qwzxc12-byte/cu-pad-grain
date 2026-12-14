@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="ko"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>검출기별 차이 · Cu Grain</title>
+<style>
+@@STYLE@@
+#scores{padding:27px 0}
+.camera{display:grid;grid-template-columns:160px minmax(0,1fr) 96px 120px;align-items:center;gap:16px;min-height:40px;font-size:14px;font-variant-numeric:tabular-nums}
+.camera:not(.axis){border-top:1px solid #dbe4e2}
+.camera span,.camera b{text-align:right}
+.camera span:first-child{text-align:left}
+.camera .track{display:block;width:100%;height:12px}
+.camera .track i{display:block;height:100%;background:#297e72}
+.camera .track i.top{background:#b15128}
+.camera.axis .ticks{display:flex;justify-content:space-between}
+#current{font-size:14px;font-weight:700;color:#a44725}
+#grid{margin-top:15px}
+#grid canvas{aspect-ratio:1024/704;cursor:grab}
+#tools{display:flex;align-items:center;gap:18px;flex-wrap:wrap;justify-content:space-between}
+#tools label{display:flex;align-items:center;gap:9px}
+#tools .check input{accent-color:#006b60;width:18px;height:18px}
+#tools .scale{flex-wrap:nowrap}
+figure p{padding:7px 12px;font-size:13px;color:#e1eeeb}
+figcaption{flex-wrap:wrap}
+.choice select{min-width:0;max-width:100%;min-height:43px}
+@media(max-width:660px){
+ .camera{grid-template-columns:80px minmax(0,1fr) 58px 71px;gap:5px;font-size:12px}
+ .camera.axis .ticks span:nth-child(even){display:none}
+ .camera.axis{font-size:11px}.camera .track{height:10px}
+ #tools{gap:10px}#tools .layer{width:100%}#tools .layer select{flex:1;min-width:0}
+}
+</style></head>
+<body>
+<a href="#main" class="skip">본문 바로가기</a>
+@@MAST@@
+<main id="main" class="width">
+<section class="intro">
+<div>
+<p class="kicker">공개 구리 박막 · 같은 위치 · 검출기 5개와 평균 신호</p>
+<h1>검출기가 달라지면 같은 시료가 어떻게 보일까</h1>
+<p class="lead">0.4.33은 같은 위치에서 위쪽 검출기 입력을 한 구역으로, 아래쪽 입력을 1,787~2,016개로 나눴습니다. 원본과 경계를 번갈아 확인하세요.</p>
+</div>
+<div class="callout"><div>0.4.33 · 예측 구역 수</div><strong>1 ~ 2,016</strong><p>한 시야 · 정답 개수 미확인</p></div>
+</section>
+<section id="scores">
+<div class="row">
+<div><h2>영상에서 달라진 분할 결과</h2><p class="sub">값의 크기는 모델이 만든 구역의 특성입니다. 정확도 순위로 사용할 수 없습니다.</p></div>
+<label class="choose">지표 <select id="metric"><option value="pieces">예측 구역 수</option><option value="edge">선 비율</option><option value="largest">가장 큰 구역 비중</option><option value="empty">미배정 비율</option></select></label></div>
+<p id="current" aria-live="polite"></p>
+<div id="chart"></div>
+<p class="sub" id="axis"></p>
+@@DETAILS@@
+</section>
+<section id="compare">
+<h2>동일한 위치에서 6개 입력 비교</h2>
+<p class="sub">한 화면을 움직이면 여섯 화면이 함께 움직입니다. 민트색은 두 예측 번호 사이의 경계입니다.</p>
+<div class="work">
+<div id="tools">
+<label class="layer">모델 <select id="model"></select></label>
+<label class="check"><input type="checkbox" id="edge" checked>경계 표시</label>
+<label class="check"><input type="checkbox" id="range">명암 늘리기</label>
+<div class="scale"><button id="out" aria-label="축소">−</button><label class="sr-only" for="zoom">확대 비율</label><input type="range" id="zoom" min="1" max="12" step=".5" value="1"><button id="in" aria-label="확대">+</button><output id="ratio" for="zoom">1×</output><button id="reset">원위치</button></div>
+</div>
+<div class="grid" id="grid" aria-busy="true"></div>
+<div class="hint"><p id="hint">명암 늘리기는 맨 아래와 위 1% 밝기를 잘라 낸 표시용 강조입니다. 저장된 예측에는 영향이 없습니다.</p><span>방향키 이동 · + / − 확대·축소 · Home 초기화</span></div>
+</div>
+</section>
+<section id="method"><h2>판독 기준과 해석의 한계</h2>
+<ul>
+<li>같은 구리 박막 한 곳을 전방산란 전자 검출기 5개로 본 1024×704 px 영상입니다. 마지막 입력은 아래 3개의 단순 평균입니다. 반복된 여섯 장을 각각 다른 표본으로 세지 않습니다.</li>
+<li>0.4.33의 연결 경로와 현미경 경로는 입력의 영상 통계로 선택됩니다. V 보강과 임시 라벨 결합은 원래 현미경 경로인 경우에만 새 확률을 결합합니다. 화면마다 실제로 쓴 경로를 표시했습니다.</li>
+<li>선 비율은 테두리 1 px를 제외한 화소 중 서로 다른 양수 번호를 가르는 경계의 비율입니다. 가장 큰 구역의 비중과 미배정 비율은 화면 전체 기준입니다. 가로축은 선택한 모델과 지표에 맞게 바뀝니다.</li>
+<li>회절 자료에 있는 번호를 영상 화소에 정확히 정합하지 못했습니다. 내부 질감이나 실제 결정립의 분리 여부를 판정할 근거가 부족해 과분할과 측정 오차를 계산하지 않았습니다.</li>
+<li>Cios, 2025, DOI 10.5281/zenodo.17079414. CC BY 4.0 공개 자료의 회색조 영상, 채널 평균과 예측 경계입니다. 이용 조건은 https://creativecommons.org/licenses/by/4.0/ 에서 확인할 수 있습니다.</li>
+</ul>
+</section>
+<footer><span>Cu Grain · 0.4.37</span><span>동일 시야에 대한 정성 검토</span></footer>
+</main>
+<script id="dataset" type="application/json">@@DATA@@</script>
+<script>@@SCRIPT@@</script>
+</body></html>

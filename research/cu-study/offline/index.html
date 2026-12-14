@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="ko"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; connect-src 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Cu Grain · 모델과 학습 방식 비교 결과</title>
+<style>@@STYLE@@</style></head>
+<body>
+<a class="skip" href="#main">본문 바로가기</a>
+<header>
+<div class="wrap mast">
+<div class="logo"><svg width="34" height="36" viewBox="0 0 29 30" fill="none" aria-hidden="true"><path stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" d="m4 6 13-4 9 7-2 14-10 5-11-7zM4 6l9 5 4-9m-4 9 4 8 8-4M3 21l14-2-3 9"/></svg>Cu Grain</div>
+<span class="version">0.4.33 – 0.4.37</span>
+<nav aria-label="바로가기"><a href="#results">경계 점수</a><a href="#choice">모델 선택</a><a href="#visual">사진과 측정</a><a href="#read">보고서</a></nav>
+</div>
+</header>
+<main id="main" class="wrap">
+<section class="hero" aria-labelledby="head">
+<div>
+<p class="kicker">구리 결정립 분석　/　공개 사진과 합성 자료</p>
+<h1 id="head">실제 사진의 경계 인식은<br>얼마나 나아졌을까</h1>
+<p class="lead">기존 7편에서 경계 F1은 초기 R3 72.79점에서 0.4.33 <b>75.78점</b>으로 2.99점 올랐습니다. 새로 확인한 3편에서는 R3 73.10점, 0.4.33 <b>63.14점</b>으로 9.96점 낮아졌습니다.</p>
+<div class="hero-links"><a class="primary" href="guide/intro-results.html">연구 질문 20개와 답변 <span>→</span></a><a class="text-link" href="0.4.37.html#compare">실제 사진 비교 ↗</a></div>
+</div>
+<div class="proof">
+<div class="pane">
+<canvas id="picture" width="768" height="640" aria-label="세 번째 회귀 시야의 원본과 0.4.33 경계 비교"></canvas>
+<div class="names"><b>원본</b><b>0.4.33</b></div>
+<div class="handle" aria-hidden="true" id="edge"><span>↔</span></div>
+<input id="reveal" type="range" min="0" max="100" value="42" aria-label="원본 사진을 보일 비율">
+</div>
+<div class="under"><span>선을 좌우로 옮겨 보세요</span><span class="keys"><i></i>일치<i></i>누락<i></i>과검출</span></div>
+</div>
+</section>
+<section id="results">
+<div class="line">
+<div><p class="caption">01　/　공개 사진</p><h2>같은 출처 안에서 비교하기</h2></div>
+<label class="drop">평가 지표 <select id="metric"></select></label>
+</div>
+<div id="set" class="tabs" role="group" aria-label="사진 자료 선택"></div>
+<div class="comparison">
+<div class="board">
+<p class="call" id="desc"></p>
+<div id="metricRows" role="group" aria-label="모델별 점수와 기준 대비 차이"></div>
+<p class="muted" id="rule"></p>
+</div>
+<aside class="annotation"><h3 id="interpret"></h3><div id="finding" aria-live="polite"></div>
+<a id="compare" class="text-link" href="0.4.37.html">이 사진의 경계 확인 ↗</a>
+</aside>
+</div>
+</section>
+<section id="choice">
+<p class="caption">02　/　최종 판단</p>
+<h2>모델을 고를 때 구분할 세 가지</h2>
+<div id="recs" class="recs">@@RECS@@</div>
+<div class="notice"><strong>결정립 개수와 크기는 어디까지 확인했나</strong><p>@@SIM@@</p>
+<a href="guide/v37-measurement.html">크기·형상·분포의 측정 결과 →</a></div>
+</section>
+<section id="visual">
+<p class="caption">03　/　오프라인 비교 화면</p>
+<h2>궁금한 부분부터 확인하기</h2>
+<div class="catalog">@@CATALOG@@</div>
+</section>
+<section id="read">
+<div class="line"><div><p class="caption">04　/　검증 기록</p><h2>연구 보고서와 측정표</h2></div>
+<label class="drop">단계 <select id="sectionPick"><option value="">전체 단계</option></select></label>
+</div>
+<div class="searchrow">
+<label class="search"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="7" stroke="currentColor" stroke-width="2"/><path d="m15 15 6 6" stroke="currentColor" stroke-width="2"/></svg><input id="find" type="search" placeholder="문서 제목 또는 파일명 검색" aria-label="문서 제목 또는 파일명 검색"></label>
+<output id="count" aria-live="polite"></output>
+</div>
+<div id="notes">@@NOTES@@</div>
+<details class="files"><summary>CSV 원수치　@@CSVCOUNT@@개</summary><p>F1과 비율은 CSV에서 주로 0~1로 기록합니다. 각 표의 단위와 집계 방식은 해당 연구 문서를 참고하세요.</p><div class="filelist">@@CSVS@@</div></details>
+</section>
+<footer><div><b>Cu Grain</b>　0.4.33 – 0.4.37</div>
+<p>첫 화면은 Kumar 외, DOI 10.3390/nano16211424의 공개 사진을 회색조로 잘라 경계를 표시했습니다. CC BY 4.0<br>가로로 긴 타일 중 0.4.33의 누락과 과검출이 각각 100화소 이상인 첫 번째 예입니다.<br>공개 논문과 합성 자료를 사용한 연구입니다. 회사의 실제 측정 정확도는 미확인입니다.</p></footer>
+</main>
+<script type="application/json" id="dataset">@@DATA@@</script>
+<script>@@SCRIPT@@</script>
+</body></html>
