@@ -419,3 +419,88 @@ fn flags_only_cover_roi_bond_void_and_failure() {
         assert!(matches!(e.analysis, crate::image::AnalysisSlot::None));
     }
 }
+
+#[test]
+fn only_one_included_picture_per_source_or_explicit_die() {
+    let mut s = session();
+    let raw = small(2, false, true);
+    let a = s.upload(&raw, "a.tif", "").unwrap();
+    let copy = s.upload(&raw, "copy.tif", "").unwrap();
+    assert!(s.roi_blockers().iter().any(|m| m.contains("같은 원본")));
+    assert!(s.start_roi().is_err());
+    s.remove_image(&copy).unwrap();
+    let b = s.upload(&small(3, false, true), "b.tif", "").unwrap();
+    s.assign_image(&a, Some("조건 A"), Some("D-1")).unwrap();
+    s.assign_image(&b, Some("조건 B"), Some(" d-1 ")).unwrap();
+    assert!(s.start_roi().is_err());
+    assert!(s.roi_blockers().iter().any(|m| m.contains("같은 Die")));
+    s.assign_image(&b, None, Some("D-2")).unwrap();
+    assert_eq!(s.conditions.len(), 2);
+    assert!(s.start_roi().is_ok());
+    s.back_to_collect().unwrap();
+    s.clear_images().unwrap();
+    assert!(s.die_ids.is_empty());
+    assert!(s.conditions.is_empty());
+}
+
+#[test]
+fn same_test_lines_are_validated_and_reported_by_case_and_position() {
+    let mut s = session();
+    let mut ids = Vec::new();
+    for i in 0..4 {
+        let name = format!("die-{i}.tif");
+        let id = s.upload(&small(7+i, false, true), &name, "").unwrap();
+        s.assign_image(&id, Some(if i < 2 { "A" } else { "B" }), None).unwrap();
+        ids.push(id);
+    }
+    s.start_roi().unwrap();
+    for id in &ids {
+        if !s.images[id].included() { s.restore(id).unwrap(); }
+    }
+    s.start_analysis().unwrap();
+    s.run_pending_jobs();
+    for id in ids.iter().rev() {
+        let version = s.result_version.to_string();
+        let plan = s.review_plan(&version, id, "single", 5).unwrap();
+        assert!(!plan.to_json().contains("auto"));
+        assert!(s.review_plan(&version, id, "upper", 5).is_err());
+        assert!(s.review_plan(&version, id, "single", 999).is_err());
+        let a = s.current_analysis(&s.images[id]).unwrap();
+        let mut counts = Vec::new();
+        let mut remaining = [5,5];
+        for line in &a.measurements.parts[0].intercepts.lines {
+            let n = &mut remaining[usize::from(line.line.dir == pg_measure::Dir::Vertical)];
+            if *n>0 && !line.runs.is_empty() {
+                *n-=1;
+                counts.push(pg_base::Value::Arr(line.runs.iter().map(|r|r.k.into()).collect()));
+            }
+        }
+        let empty = pg_base::Value::Arr(Vec::new());
+        assert!(s.review_counts(&version,id,"single",5,&empty).is_err());
+        let counts=pg_base::Value::Arr(counts);
+        s.review_counts(&version,id,"single",5,&counts).unwrap();
+        assert!(s.review_counts(&version,id,"single",5,&counts).is_err());
+        assert!(s.check_result_version(Some(&version)).is_err());
+        if id == &ids[2] {
+            let v = s.review_results(&s.result_version.to_string()).unwrap();
+            assert!(v.get("pairs").unwrap().as_array().unwrap().is_empty());
+            assert!(v.to_json().contains("기준 조건 A의 수동 대조가 필요합니다"));
+        }
+    }
+    let v = s.review_results(&s.result_version.to_string()).unwrap();
+    let rows=v.get("rows").unwrap().as_array().unwrap();
+    assert_eq!(rows.len(),4);
+    for r in rows {
+        assert_eq!(r.get("ratio").and_then(pg_base::Value::as_f64),Some(1.0));
+    }
+    assert_eq!(v.get("pairs").unwrap().as_array().unwrap().len(), 1);
+    let memo = v.get("memo").and_then(pg_base::Value::as_str).unwrap();
+    assert!(memo.contains("평균 절편 길이 차이 자동"));
+    assert!(memo.contains("공통 편향 +0.0%"));
+    assert!(s.report_input(0).unwrap().to_json().contains("동일 시험선 대조"));
+    s.back_to_roi().unwrap();
+    s.set_edge_sensitivity(pg_input::Case::Case2, 50.0).unwrap();
+    s.start_analysis().unwrap();
+    s.run_pending_jobs();
+    assert!(!s.report_input(0).unwrap().to_json().contains("동일 시험선 대조"));
+}

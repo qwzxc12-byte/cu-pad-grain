@@ -24,6 +24,21 @@ export function saveBoundaryPlan(api, draft) {
 export const DEFAULT_R3 = "r3-ds384.pt";
 export const FINAL_CU = "cu-grain-0.4.33-final.pt";
 
+// 한 배포 가중치가 손상돼도 다른 파일이나 직접 가져온 모델은 따로 확인한다.
+export function checkpointIssue(key, status = document.getElementById("ai-diagnostics")?.dataset || {}) {
+    if ((key===DEFAULT_R3 && status.r3Failed==="true") || (key===FINAL_CU && status.finalFailed==="true")) {
+        return key+" 확인 실패 · 배포 파일을 복원하고 AI 환경을 다시 진단하거나 다른 모델을 선택하세요.";
+    }
+    return "";
+}
+
+export function boundaryIssue(draft, status = document.getElementById("ai-diagnostics")?.dataset || {}) {
+    if (!(draft.method.startsWith("ds_") || draft.method==="r3_ds_pair")) return "";
+    if (status.gpu==="checking") return "AI 환경을 확인하고 있습니다.";
+    if (status.gpu==="unavailable") return "GPU를 사용할 수 없습니다. AI 환경을 다시 진단하거나 직접 Canny를 고르세요.";
+    return draft.file ? "" : checkpointIssue(draft.checkpoint, status);
+}
+
 // ROI 설정과 최종 평가에서 같은 규칙으로 가중치 후보를 표시한다.
 // PC에서 불러온 파일은 이름만으로 구조를 단정하지 않고, 적용 시 서버가 확인한다.
 const unavailableForPair = new Set(["r3-convnext384.pt", "add900-e17.pt", "label192-real109.pt", "paper-unet.pt"]);
@@ -172,10 +187,11 @@ function settingsFields(ui, config, key, onEdit = () => {}) {
 export function analysisPlan(ctx, onEdit) {
     const list = h("div", { class: "roi-plan-cases" });
     const rows = new Map();
-    const el = ctx.ui.section({
-        title: "결정립 경계 분석 설정",
-        lead: "같은 CASE의 모든 조건에 적용합니다. 선택을 마친 뒤 분석을 시작하세요."
-    }, list);
+    const status=h("div",{class:"roi-model-status"});
+    const summary=h("summary",{text:"경계 검출 방법과 가중치 변경"});
+    const detail=h("details",{class:"roi-model-detail"},summary,
+        h("p",{class:"ui-muted",text:"같은 CASE의 모든 조건에 적용합니다. [분석 시작]을 누르면 선택한 설정이 저장됩니다."}),list);
+    const el = ctx.ui.section({class:"roi-options"},status,detail);
     function changes(config) {
         if (!config) return [];
         return [...rows.values()].map(row => row.fields.values()).filter(draft =>
@@ -184,11 +200,27 @@ export function analysisPlan(ctx, onEdit) {
     }
     return {
         el, changes,
+        describe(config) {
+            status.replaceChildren();
+            for (const [key,name] of cases) {
+                const row=rows.get(key);
+                if(!row||row.el.hidden)continue;
+                const d=row.fields.values();
+                const checkpoint=d.file?.name || (d.checkpoint?checkpointLabel(d.checkpoint):"");
+                const method=config.choices.find(v=>v.value===d.method)?.label || d.method;
+                const desc=[name,checkpoint||method,checkpoint?method:"민감도 "+d.value];
+                if(changed(config,d))desc.push("적용 전");
+                status.appendChild(h("div",{text:desc.join(" · ")}));
+                if (d.method==="r3_ds_pair"&&!d.file&&!d.checkpoint)detail.open=true;
+            }
+        },
         validate(config) {
             for (const { fields } of rows.values()) {
                 const draft = fields.values();
+                if (!Number.isFinite(config?.cases[draft.case])) continue;
                 if (draft.method === "r3_ds_pair" && !draft.file &&
                     (!draft.checkpoint || !config.checkpoint_files?.includes(draft.checkpoint))) {
+                    detail.open=true;
                     fields.showError("사용할 가중치 파일을 확인하거나 다른 경계 검출 방법을 선택하세요.");
                     return false;
                 }
@@ -196,17 +228,18 @@ export function analysisPlan(ctx, onEdit) {
             return true;
         },
         setBusy(busy) { list.inert = busy; },
-        showError(key, message) { rows.get(key)?.fields.showError(message); },
+        showError(key, message) { detail.open=true;rows.get(key)?.fields.showError(message); },
         update(config) {
             for (const [key, name] of cases) {
                 const row = rows.get(key);
                 if (!Number.isFinite(config?.cases[key])) {
-                    row?.el.remove();
-                    rows.delete(key);
+                    // 다시 넣을 때 CASE별 임시 선택을 복구한다.
+                    if (row) row.el.hidden = true;
                     continue;
                 }
                 const signature = JSON.stringify(selected(config, key));
                 if (signature === row?.signature) {
+                    row.el.hidden = false;
                     row.fields.updateFiles(config.checkpoint_files);
                     continue;
                 }
@@ -251,6 +284,8 @@ export function sensitivityControls(ctx) {
                 if (saving) return false;
                 const draft = fields.values();
                 if (!apply || !changed(config, draft)) return true;
+                const issue = boundaryIssue(draft);
+                if (issue) return issue;
                 saving = true;
                 fields.setDisabled(true);
                 try {

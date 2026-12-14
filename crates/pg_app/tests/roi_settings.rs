@@ -219,7 +219,12 @@ fn roi_settings_file_changes_only_the_roi_and_bad_files_are_refused() {
     std::fs::write(&path, "inset_px = 0\n").unwrap();
     assert_eq!(srv.upload(&bytes, "a.tif", "A/a.tif").status, 200);
     std::fs::write(&path, "inset_px = 9\n").unwrap();
-    assert_eq!(srv.upload(&bytes, "b.tif", "A/b.tif").status, 200);
+    // 같은 원본 두 장은 표본으로 세지 않는다. 두 번째 장은 독립적인 합성 영상이다.
+    let second = synthetic_tiff(&SynthTiffSpec {
+        seed: 8, grain_nm: 300.0, case2: true, bonded: false, width: 384, total_height: 300,
+        meta: MetaMode::Full, ..SynthTiffSpec::default()
+    }).expect("두 번째 합성 TIFF");
+    assert_eq!(srv.upload(&second.bytes, "b.tif", "A/b.tif").status, 200);
     assert_eq!(srv.post("/api/stage", r#"{"to":"roi"}"#).status, 200);
     assert_eq!(roi_area(&srv.wait_idle()), wide);
     // 보고서 자료의 확인 기록에 남는다.

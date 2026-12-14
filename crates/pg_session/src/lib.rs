@@ -33,6 +33,7 @@ pub mod model;
 pub mod render;
 mod report;
 mod results;
+mod review;
 pub mod session;
 pub mod training;
 pub mod views;

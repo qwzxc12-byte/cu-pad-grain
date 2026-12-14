@@ -2,7 +2,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { baselineKey, sampleSummary } from "../crates/pg_app/ui/js/evaluation.js";
-import { checkpointChoices, checkpointLabel, DEFAULT_R3, FINAL_CU, preferredCheckpoint } from "../crates/pg_app/ui/js/screens/shared/edge-sensitivity.js";
+import { boundaryIssue, checkpointChoices, checkpointIssue, checkpointLabel, DEFAULT_R3, FINAL_CU, preferredCheckpoint } from "../crates/pg_app/ui/js/screens/shared/edge-sensitivity.js";
 
 test("분석과 최종 평가의 가중치 후보는 같은 규칙을 쓰고 입력 목록은 유지한다", () => {
     const local = "local/" + "a".repeat(64) + "--paper-unet.pt";
@@ -48,4 +48,17 @@ test("a completed training run cannot silently switch to a different baseline",(
     assert.equal(baselineKey(trained,files,false),"");
     assert.equal(baselineKey({...trained,checkpoint:"missing.pt"},files,true),"");
     assert.equal(baselineKey({...trained,checkpoint:"local/selected.pt"},files,true),"catalog:local/selected.pt");
+});
+
+test("GPU와 배포 가중치 오류를 분리하고 쓸 수 있는 모델은 유지한다", () => {
+    const status = {gpu:"ready", r3Failed:"true", finalFailed:"false"};
+    const r3 = {method:"r3_ds_pair", checkpoint:DEFAULT_R3};
+    assert.match(boundaryIssue(r3,status), /r3-ds384/);
+    assert.equal(boundaryIssue({...r3, checkpoint:FINAL_CU},status), "");
+    assert.equal(boundaryIssue({...r3, file:{name:DEFAULT_R3}},status), "");
+    assert.equal(checkpointIssue("local/any",status), "");
+    assert.match(checkpointIssue(FINAL_CU,{finalFailed:"true"}),/0\.4\.33/);
+    assert.match(boundaryIssue(r3,{gpu:"checking"}), /확인/);
+    assert.match(boundaryIssue(r3,{gpu:"unavailable"}), /GPU/);
+    assert.equal(boundaryIssue({method:"canny"},{gpu:"unavailable"}), "");
 });

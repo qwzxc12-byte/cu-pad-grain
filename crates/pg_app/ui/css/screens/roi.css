@@ -95,3 +95,22 @@
   .screen-roi .roi-edit-body { grid-template-columns: 1fr; }
   .screen-roi .roi-legend { margin-left: 0 !important; }
 }
+
+.screen-roi .roi-card .roi-card-name {white-space:normal;overflow-wrap:anywhere;word-break:break-word;max-height:none;}
+.roi-gpu-hint {margin:0; color:var(--warn-ink);}
+.roi-plan-actions {flex-wrap:wrap;gap:10px;}
+
+.screen-roi .roi-options {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:6px 16px;}
+.roi-options .roi-plan-actions {grid-column:2;grid-row:1/span 2;margin:0;align-self:start;}
+.roi-model-status {font-weight:600;overflow-wrap:anywhere;}
+.roi-model-detail {grid-column:1;min-width:0;}
+.roi-model-detail summary {cursor:pointer;color:#075aa6;width:fit-content;font-weight:600;min-height:30px;padding:4px 0;}
+.roi-model-detail[open] {grid-column:1/-1;grid-row:3;}
+.roi-model-detail .ui-muted {margin:4px 0 12px;}
+@media(max-width:680px){.screen-roi .roi-options {grid-template-columns:minmax(0,1fr);}
+.roi-model-detail[open],.roi-options .roi-plan-actions{grid-column:1;grid-row:auto;}
+.roi-options .roi-plan-actions button {width:100%;}}
+
+
+.roi-card .roi-scale {font-size:var(--fs-small);color:var(--ink-soft);margin:3px 0;line-height:1.4;overflow-wrap:anywhere;}
+.screen-roi .roi-card .roi-card-cond {white-space:normal;overflow-wrap:anywhere;}

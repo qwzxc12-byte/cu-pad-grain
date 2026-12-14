@@ -34,6 +34,11 @@ export function openGrainEditor(api, im, onSample, options = {}) {
     const controls = h("div", {class:"ge-row"});
     const nav = h("div", {class:"ge-row"});
     const modeButtons = new Map();
+    let pendingZip=null, edits=0, noEdges=false;
+    const quality=h("p",{class:"ge-quality"});
+    const single=h("input",{type:"checkbox"});
+    const singleRow=label("이 범위에는 표시할 결정립 경계가 없습니다 ",single);
+    singleRow.hidden=true;
     const confirmReview = h("input", {type:"checkbox"});
     const die = h("input", {placeholder:"예: W03-D17", maxlength:"80", size:"13", value:options.die ?? ""});
     const split = h("select", {}, option("", "선택"), option("train","훈련"), option("tune","검증"), option("test","최종 평가"));
@@ -52,8 +57,12 @@ export function openGrainEditor(api, im, onSample, options = {}) {
     const save = button(options.split ? splitNames[options.split]+" 데이터로 저장" : "학습 샘플 ZIP 저장", exportSample);
     save.classList.add("ge-save");
     const saveHint = h("p", {class:"ge-save-hint", "aria-live":"polite"});
-    const savedRow = h("div", {class:"ge-row ge-saved", hidden:true},
+    const savedRow = h("div",{class:"ge-row ge-saved",hidden:true},
         button("같은 영상에서 다른 범위 그리기", chooseRegion), button("완료하고 닫기", requestClose));
+    const receipt=h("div",{class:"ge-row ge-receipt",hidden:true,role:"status"},
+        h("p",{text:"파일 저장을 요청했습니다. 내려받은 ZIP을 확인할 때까지 편집 내용을 유지합니다."}),
+        button("ZIP 다시 내려받기",()=>{if(pendingZip)saveBlob(pendingZip.file,pendingZip.filename);}),
+        button("ZIP 파일을 확인했습니다",confirmDownload));
     const phases = h("ol", {class:"ge-phases"}, ...["범위 고르기","경계 그리기·확인","저장"].map(text => h("li", {text})));
     const jobFile = h("input", {type:"file",accept:".grainjob",hidden:true});
     const proposalFile = h("input", {type:"file",accept:".json",hidden:true});
@@ -72,9 +81,11 @@ export function openGrainEditor(api, im, onSample, options = {}) {
     guide.open = !!im.manual;
     const footer = h("div", {class:"ge-row ge-footer"},
         options.split ? h("strong", {class:"ge-split", text:splitNames[options.split]+" 데이터"}) : label("자료 용도 ", split),
-        label("Die ID ", die), label("이 범위의 모든 경계를 확인했습니다 ", confirmReview), save, saveHint);
+        quality, label("Die ID ", die), singleRow, label("이 범위의 모든 경계를 확인했습니다 ", confirmReview), save, saveHint, receipt);
     const closeButton = button("닫기", requestClose);
-    dlg.append(h("header", {}, h("h2", {text:title}), h("span", {text:im.file_name}), closeButton), phases, guide,
+    const jump=button("저장 항목으로",()=>{footer.scrollIntoView({block:"nearest"});die.focus();});
+    jump.hidden=true;
+    dlg.append(h("header", {}, h("h2", {text:title}), h("span", {text:im.file_name}), jump, closeButton), phases, guide,
         h("div", {class:"ge-body"}, h("div", {class:"ge-view"}, nav, host),
             h("div", {class:"ge-side"}, hint, controls, message, proposalRow, savedRow, scaleRow, footer, agentActions)),
         jobFile, proposalFile);
@@ -88,11 +99,11 @@ export function openGrainEditor(api, im, onSample, options = {}) {
     const width = () => model ? model.w : im.width;
     const height = () => model ? model.h : im.height;
     const status = text => { message.textContent = text; };
-    const beforeUnload = e => { if (dirty || preview) { e.preventDefault(); e.returnValue = ""; } };
+    const beforeUnload = e => { if (dirty || preview || pendingZip) { e.preventDefault(); e.returnValue = ""; } };
 
     function requestClose() {
         if (busy && model) return;
-        if ((dirty || preview) && !window.confirm("저장하지 않은 교정을 버리고 닫을까요?")) return;
+        if ((dirty || preview || pendingZip) && !window.confirm(pendingZip ? "ZIP 파일을 확인하지 않았습니다. 현재 교정을 버리고 닫을까요?" : "저장하지 않은 교정을 버리고 닫을까요?")) return;
         dlg.close();
     }
     dlg.addEventListener("cancel", e => { e.preventDefault(); requestClose(); });
@@ -149,14 +160,24 @@ export function openGrainEditor(api, im, onSample, options = {}) {
         const mc = markLayer.getContext("2d"), pixels = mc.createImageData(model.w,model.h);
         const visible = preview && compareDraft.checked ? preview.draft : model;
         const selected = seed === null ? 0 : visible.ids[seed];
+        let excluded=0, edges=0;
         for (let i=0; i<visible.ids.length; i++) {
             const id = visible.ids[i], edge = boundary(visible.ids,i,visible.w);
+            if (!id || visible.flags[i]===1) excluded++;
+            else if ((i%visible.w+1<visible.w && visible.ids[i+1] && visible.ids[i+1]!==id && visible.flags[i+1]!==1) ||
+                (i+visible.w<visible.ids.length && visible.ids[i+visible.w] && visible.ids[i+visible.w]!==id && visible.flags[i+visible.w]!==1)) edges++;
             let color;
             if (!id) color = ink.outside;
             else if (visible.flags[i] === 1) color = ink.uncertain;
             else if (edge) color = visible.flags[i] === 2 ? ink.weak : ink.edge;
             else if (id === selected) color = ink.selected;
             if (color) pixels.data.set(color,i*4);
+        }
+        if(!preview){
+            noEdges=edges===0;
+            singleRow.hidden=!noEdges;
+            quality.textContent="경계 "+edges.toLocaleString("ko-KR")+" px · 제외 "+(excluded*100/visible.ids.length).toFixed(1)+"% · 교정 작업 "+edits+"회"+
+                (!im.manual?" · 학습 라벨만 바뀌며 현재 측정값은 유지됩니다.":"");
         }
         mc.putImageData(pixels,0,0);
         redraw();
@@ -199,6 +220,9 @@ export function openGrainEditor(api, im, onSample, options = {}) {
             const buffer = await response.arrayBuffer();
             if (!dlg.open) return;
             model = new GrainEdits(bounds.w,bounds.h,buffer);
+            edits=0;
+            single.checked=false;
+            invalidateReceipt();
             for (const [input,known] of [[pxW,model.meta.px_w_nm],[pxH,model.meta.px_h_nm]]) {
                 input.value = known ?? ""; input.readOnly = !!known;
             }
@@ -225,6 +249,7 @@ export function openGrainEditor(api, im, onSample, options = {}) {
         proposalRow.hidden = agentActions.hidden = scaleRow.hidden = savedRow.hidden = true;
         controls.replaceChildren(button("선택 범위로 시작", () => startRegion(false)), button("영상 전체로 시작", () => startRegion(true)),
             assist && button("작업 파일 이어 열기", () => jobFile.click()));
+        invalidateReceipt(); jump.hidden=true;
         footer.hidden = true; hint.textContent = im.manual
             ? "왼쪽 원본의 Cu 안쪽에서 그릴 범위를 마우스로 드래그한 뒤 ‘선택 범위로 시작’을 누르세요. 처음에는 경계가 몇 개 들어가는 작은 범위가 쉽습니다."
             : "왼쪽 원본에서 검토할 범위를 드래그한 뒤 ‘선택 범위로 시작’을 누르세요. 선택 범위가 한 개의 학습 샘플이 됩니다.";
@@ -260,6 +285,7 @@ export function openGrainEditor(api, im, onSample, options = {}) {
         controls.append(brushLabel, undoButton, label("라벨 보기 ",overlays), button("범위 다시 선택", chooseRegion));
         if (assist) controls.append(cnnButton);
         scaleRow.hidden = !im.manual;
+        jump.hidden=false;
         footer.hidden = false;
         agentActions.hidden = !assist;
         update();
@@ -267,6 +293,7 @@ export function openGrainEditor(api, im, onSample, options = {}) {
     function missing() {
         if (!model) return [];
         const reasons = [];
+        if(noEdges && !single.checked)reasons.push("경계가 없는 범위인지 확인");
         if (!scaleReady()) reasons.push("가로·세로 nm/px 입력");
         if (!split.value) reasons.push("자료 용도 선택");
         if (!die.value.trim()) reasons.push("Die ID 입력");
@@ -286,7 +313,9 @@ export function openGrainEditor(api, im, onSample, options = {}) {
         [...phases.children].forEach((item, i) => i === phase ? item.setAttribute("aria-current","step") : item.removeAttribute("aria-current"));
         saveHint.textContent = reasons.length ? "저장하려면 · "+reasons.join(" · ") : "저장할 준비가 됐습니다.";
         if (undoButton) undoButton.disabled = locked || !model?.history.length;
-        save.disabled = locked || !model || reasons.length > 0;
+        save.disabled = locked || !model || reasons.length > 0 || !!pendingZip;
+        if(pendingZip)saveHint.textContent="ZIP 다운로드를 확인한 뒤 아래에서 완료하세요.";
+        single.disabled=locked;
         split.querySelector('option[value="test"]').disabled = !im.manual || !!(model?.agentAssisted || model?.cnnSeen);
         jobSave.disabled = proposalOpen.disabled = locked || split.value === "test";
         proposalRow.hidden = !preview;
@@ -318,12 +347,22 @@ export function openGrainEditor(api, im, onSample, options = {}) {
             }
             for (let i=0;i<draft.flags.length;i++) if (draft.flags[i]===2 && !boundary(draft.ids,i,draft.w)) draft.flags[i]=0;
             draft.nextId = highest+1;
+            invalidateReceipt();
             preview = {draft,origin:"cnn"}; model.cnnSeen = true; dirty = true; confirmReview.checked = false;
             seed = null; compareDraft.checked = overlays.checked = true; rebuild();
             status("DS U-Net 초안 · 미리보기를 껐다 켜서 현재 라벨과 비교하고 반영 여부를 선택하세요.");
         } catch(e) { status(errorText(e)); } finally { busy=false; update(); }
     }
+    function invalidateReceipt(){
+        pendingZip=null;
+        receipt.hidden=true;
+        savedRow.hidden=true;
+    }
+
     function changed(text) {
+        edits++;
+        single.checked=false;
+        invalidateReceipt();
         dirty = true; confirmReview.checked = false; savedRow.hidden = true; rebuild(); update(); status(text);
     }
     function jobName() {
@@ -356,6 +395,7 @@ export function openGrainEditor(api, im, onSample, options = {}) {
         busy = true; update(); status("현재 라벨과 대조해 교정안을 미리 그리는 중입니다.");
         try {
             preview = await previewProposal(file,model,bounds);
+            invalidateReceipt();
             seed = null; compareDraft.checked = overlays.checked = true;
             rebuild(); status("교정 동작 "+preview.changed+"개 · 미리보기 체크를 껐다 켜서 전후를 비교하세요.");
         } catch (e) { status(errorText(e)); }
@@ -374,25 +414,42 @@ export function openGrainEditor(api, im, onSample, options = {}) {
         finally { busy = false; update(); }
     });
 
+    function confirmDownload() {
+        if(!pendingZip || busy || preview || !confirmReview.checked)return;
+        try {
+            onSample?.(pendingZip);
+            dirty=false;
+            pendingZip=null;
+            receipt.hidden=true;
+            savedRow.hidden=false;
+            update();
+            status(splitNames[split.value]+" ZIP 확인 완료"+(onSample?" · 현재 목록에 추가했습니다.":""));
+            savedRow.querySelector("button:last-child").focus();
+        } catch(e){status(errorText(e));}
+    }
+
     async function exportSample() {
         if (busy || !model || save.disabled) return;
         busy = true; update(); status("교정 라벨과 원본 픽셀을 묶는 중입니다.");
         try {
             const body = model.exportBody({revision:model.meta.revision, reviewed:confirmReview.checked,
                 die:die.value.trim(),split:split.value,agent_assisted:model.agentAssisted,
+                no_boundary_confirmed:noEdges&&single.checked,edit_actions:edits,
                 cnn_seen:model.cnnSeen,cnn_applied:model.cnnApplied,px_w_nm:pxW.valueAsNumber,px_h_nm:pxH.valueAsNumber});
             const res = await api.raw(endpoint(), {method:"POST",body,signal:controller.signal});
             const file = await res.blob();
             const name = im.file_name.replace(/\.[^.]+$/, "").replace(/[\\/:*?"<>|]/g,"_");
             const kind = splitNames[split.value].replace(" ","");
-            saveBlob(file,kind+"_"+name+"_"+[bounds.x,bounds.y,bounds.w,bounds.h].join("-")+"_labels.zip");
-            onSample?.({key:[model.meta.original_sha256,bounds.x,bounds.y,bounds.w,bounds.h].join("/"),file,name:im.file_name,
+            const filename=kind+"_"+name+"_"+[bounds.x,bounds.y,bounds.w,bounds.h].join("-")+"_labels.zip";
+            pendingZip={noBoundary:noEdges,key:[model.meta.original_sha256,bounds.x,bounds.y,bounds.w,bounds.h].join("/"),file,filename,name:im.file_name,
                 pixels:model.meta.image_pixels_sha256, condition:model.meta.condition,
                 die:die.value.trim(),split:split.value,area:bounds.w+" × "+bounds.h,original:model.meta.original_sha256,
-                source:model.meta.synthetic ? "synthetic" : "real"});
-            dirty = false;
-            savedRow.hidden = false;
-            status(splitNames[split.value]+" 데이터로 저장했습니다. 다운로드 폴더에도 ZIP 사본이 남습니다.");
+                source:model.meta.synthetic ? "synthetic" : "real"};
+            dirty=true;
+            receipt.hidden=false;
+            saveBlob(file,filename);
+            status("다운로드 요청 · "+filename);
+            receipt.scrollIntoView({block:"nearest"});
         } catch (e) { status(errorText(e)); }
         finally { busy = false; update(); }
     }
@@ -445,7 +502,7 @@ export function openGrainEditor(api, im, onSample, options = {}) {
         if (!pointer || pointer.id !== e.pointerId) return;
         move(e);
         const {points,first} = pointer; pointer = null; redraw();
-        if (first) { status("선택 범위 "+bounds.w+" × "+bounds.h+" px · [선택 범위 교정]을 누르세요."); return; }
+        if (first) { status("선택 범위 "+bounds.w+" × "+bounds.h+" px · [선택 범위로 시작]을 누르세요."); return; }
         if (!points || !model) return;
         try {
             if (mode === "loop") {
@@ -468,7 +525,12 @@ export function openGrainEditor(api, im, onSample, options = {}) {
         magnify(e.deltaY < 0 ? 1.25 : 0.8,e.clientX-b.left,e.clientY-b.top);
     }, {passive:false});
     overlays.addEventListener("change",redraw);
-    for (const el of [die,split,confirmReview,pxW,pxH]) el.addEventListener("input",() => { dirty = true; update(); });
+    for (const el of [die,split,confirmReview,single,pxW,pxH]) el.addEventListener("input",()=>{
+        invalidateReceipt();
+        if(el===pxW||el===pxH||el===split||el===die)confirmReview.checked=false;
+        dirty=true;
+        update();
+    });
     let temporarilyHidden = false;
     dlg.addEventListener("keydown",e => {
         if (e.code==="Space" && !e.repeat && !e.target.closest("button,input,select,summary") && overlays.checked) {

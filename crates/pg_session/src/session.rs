@@ -99,6 +99,10 @@ pub struct Session {
     pub(crate) conditions: Vec<Condition>,
     pub(crate) rules: Rules,
     pub(crate) report_title: String,
+    pub(crate) result_version: u32,
+    pub(crate) reviews: BTreeMap<(String, pg_compare::Position), crate::review::Review>,
+    pub(crate) die_ids: BTreeMap<String, String>,
+    manual_conditions: BTreeMap<String, String>,
     pub(crate) progress: Progress,
     pub(crate) running: Option<Running>,
     pub(crate) example_loaded: bool,
@@ -180,6 +184,10 @@ impl Session {
             conditions: Vec::new(),
             rules: Rules::default(),
             report_title: String::new(),
+            result_version: 0,
+            reviews: BTreeMap::new(),
+            die_ids: BTreeMap::new(),
+            manual_conditions: BTreeMap::new(),
             progress: Progress::default(),
             running: None,
             example_loaded: false,
@@ -648,6 +656,9 @@ impl Session {
         self.require_stage(&[Stage::Collect], "이미지 지우기")?;
         let id = self.resolve_ref(r)?;
         self.images.remove(&id);
+        self.reviews.retain(|(r, _), _| *r != id);
+        self.die_ids.remove(&id);
+        self.manual_conditions.remove(&id);
         self.apply_folder_rule();
         self.apply_setups();
         Ok(())
@@ -657,6 +668,10 @@ impl Session {
     pub fn clear_images(&mut self) -> SessionResult<()> {
         self.require_stage(&[Stage::Collect], "이미지 지우기")?;
         self.images.clear();
+        self.reviews.clear();
+        self.die_ids.clear();
+        self.manual_conditions.clear();
+        self.report_title.clear();
         self.conditions.clear();
         self.edge_sensitivity.clear();
         self.edge_methods.clear();
@@ -834,6 +849,63 @@ impl Session {
     }
 
     /// 폴더 규칙으로 조건을 다시 정한다. 폴더 없이 올린 이미지는 '기본 조건'에 넣는다.
+    /// 파일로 올린 영상도 원본 경로를 바꾸지 않고 조건과 독립 Die를 지정한다.
+    pub fn assign_image(&mut self, r: &str, name: Option<&str>, die: Option<&str>) -> SessionResult<()> {
+        self.require_stage(&[Stage::Collect], "조건·Die 지정")?;
+        let id = self.resolve_ref(r)?;
+        if let Some(raw) = die
+            && (raw.trim().chars().count() > 80 || raw.chars().any(char::is_control))
+        {
+            return Err(SessionError::bad_request("Die ID는 줄바꿈 없이 80자까지 넣으세요."));
+        }
+        if let Some(raw) = name {
+            if raw.trim().is_empty() {
+                self.manual_conditions.remove(&id);
+            } else {
+                let name = condition_name(raw)?;
+                let cid = if let Some(c) = self.conditions.iter().find(|c| c.name == name) {
+                    c.id.clone()
+                } else {
+                    if self.conditions.len() >= MAX_CONDITIONS {
+                        return Err(SessionError::bad_request("조건 수 한도에 도달했습니다."));
+                    }
+                    let cid = format!("m{}", hex12(&name));
+                    if self.conditions.iter().any(|c| c.id == cid) {
+                        return Err(SessionError::bad_request("다른 조건 이름을 사용하세요."));
+                    }
+                    let setup = self.entry(&id)?.condition.as_deref()
+                        .and_then(|old| self.conditions.iter().find(|c| c.id == old))
+                        .map(|c| c.setup).unwrap_or_default();
+                    self.conditions.push(Condition { id: cid.clone(), name, setup });
+                    cid
+                };
+                self.manual_conditions.insert(id.clone(), cid);
+            }
+            self.apply_folder_rule();
+            self.apply_setups();
+        }
+        if let Some(raw) = die {
+            if raw.trim().is_empty() { self.die_ids.remove(&id); }
+            else { self.die_ids.insert(id, raw.trim().to_owned()); }
+        }
+        Ok(())
+    }
+
+    /// 완료된 분석이 한 장이라도 있는지 확인한다.
+    pub fn has_successful_results(&self) -> bool {
+        self.stage == Stage::Results && self.images.values().any(|e| e.analyzable() && self.current_analysis(e).is_some())
+    }
+
+    /// 다른 창에서 분석을 교체했을 때 이전 화면의 저장 요청을 거절한다.
+    pub fn check_result_version(&self, expected: Option<&str>) -> SessionResult<()> {
+        if let Some(tag) = expected
+            && (self.stage != Stage::Results || !self.is_idle() || tag != self.result_version.to_string())
+        {
+            return Err(SessionError::not_ready("분석 결과가 바뀌었습니다. 결과를 다시 확인한 뒤 저장하세요."));
+        }
+        Ok(())
+    }
+
     /// 조건 id는 폴더 이름에서 정하므로 이름을 바꿔도 같은 폴더의 이미지는 같은 조건에 남는다.
     pub(crate) fn apply_folder_rule(&mut self) {
         // 첫 폴더마다 깊이를 따로 정한다(나눠 올려도 앞의 조건이 바뀌지 않게).
@@ -865,6 +937,10 @@ impl Session {
             })
             .collect();
         for (id, folder) in wanted {
+            if let Some(cid) = self.manual_conditions.get(&id) {
+                if let Some(e) = self.images.get_mut(&id) { e.condition = Some(cid.clone()); }
+                continue;
+            }
             let cond_id = format!("f{}", hex12(&folder));
             if !self.conditions.iter().any(|c| c.id == cond_id) {
                 if self.conditions.len() >= MAX_CONDITIONS {
@@ -965,6 +1041,23 @@ impl Session {
     // 단계 이동
     // ------------------------------------------------------------------
 
+    fn sample_blockers(&self) -> Vec<String> {
+        let mut seen = BTreeSet::new();
+        let mut dies = BTreeSet::new();
+        let mut out = Vec::new();
+        let mut duplicate = false;
+        let mut same_die = false;
+        for e in self.images.values().filter(|e| e.included()) {
+            duplicate |= !seen.insert(e.fingerprint.as_str());
+            if let Some(die) = self.die_ids.get(&e.id) {
+                same_die |= !dies.insert(die.to_lowercase());
+            }
+        }
+        if duplicate { out.push("내용이 같은 원본은 한 장만 남겨 주세요.".to_string()); }
+        if same_die { out.push("같은 Die의 시야가 여러 장입니다. 비교할 대표 사진 한 장만 남겨 주세요.".to_string()); }
+        out
+    }
+
     /// 2 ROI 확인으로 가기 전에 채워야 할 것. 비어 있으면 갈 수 있다.
     pub fn roi_blockers(&self) -> Vec<String> {
         let mut out = Vec::new();
@@ -972,6 +1065,7 @@ impl Session {
             out.push("이미지를 한 장 이상 올려 주세요.".to_string());
             return out;
         }
+        out.extend(self.sample_blockers());
         let included: Vec<&ImageEntry> = self.images.values().filter(|e| e.included()).collect();
         // 자동으로 뺀 이미지(구조물 여럿 등)만 있어도 2단계로 간다. 2단계에서 사유를 보고 [다시 넣기]를 할 수 있다.
         // 다시 넣을 수 없는 이미지(촬영 조건이 다름)만 있으면 갈 곳이 없다.
@@ -1033,7 +1127,7 @@ impl Session {
 
     /// 분석을 시작하는 데 막히는 것. 비어 있으면 시작할 수 있다.
     pub fn analysis_blockers(&self) -> Vec<String> {
-        let mut out = Vec::new();
+        let mut out = self.sample_blockers();
         if !self.images.values().any(|e| e.analyzable()) {
             out.push("분석할 이미지가 없습니다(모두 빠졌습니다).".to_string());
         }
@@ -1058,6 +1152,7 @@ impl Session {
                 entry.analysis = AnalysisSlot::None;
             }
         }
+        self.result_version = self.result_version.wrapping_add(1);
         self.stage = Stage::Results;
         self.recompute_flags();
         Ok(())
@@ -1145,6 +1240,7 @@ impl Session {
             self.contrast_profiles.insert(case, contrast);
             self.edge_methods.insert(case, method);
             self.edge_sensitivity.insert(case, value as u8);
+            if self.stage == Stage::Results { self.result_version = self.result_version.wrapping_add(1); }
             self.cancel_stale();
             self.recompute_flags();
         }

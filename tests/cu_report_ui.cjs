@@ -41,13 +41,20 @@ async function check(page) {
         model.open = async title => {
             screen.unmount();
             main.replaceChildren();
-            let view = { results_ready: true, report_title: title };
+            let view = { stage:"results",result_version:7,results_ready:true,report_title:title };
             let paint;
             await screen.mount(main, {
                 ui, subscribe: fn => { paint = fn; },
                 store: { get: () => view, set: next => { view = next; paint(next); } },
                 api: {
+                    async get(url,init) {
+                        if(init.headers["X-Result-Version"]!=="7")throw Error("결과 버전 누락");
+                        if(url==="/api/intercept-review")return {rows:[]};
+                        return { ready:true,images:[{ included:true,state:{state:model.mode==="no-success"?"failed":"done"} }],
+                            edge_sensitivity:{methods:{case2:"r3_ds_pair"},checkpoints:{case2:"r3-ds384.pt"}},conditions:[] };
+                    },
                     async post(url, body) {
+                        if(body.version!=="7")throw Error("제목 저장 버전 누락");
                         model.posts.push(body.title);
                         if (model.mode === "fail") throw "합성 저장 장애";
                         if (model.mode === "empty") return {};
@@ -55,6 +62,8 @@ async function check(page) {
                         return { view: { ...view, report_title: body.title || "조건별 보고서" } };
                     },
                     async raw(url, init) {
+                        if(init.headers["X-Result-Version"]!=="7")throw Error("보고서 버전 누락");
+                        if(model.mode==="changed")throw {status:409,message:"다른 창에서 분석을 변경했습니다."};
                         model.reads.push(decodeURIComponent(init.headers["X-Report-Title"]));
                         if (model.mode === "slow-file") await new Promise(resolve => { model.release = resolve; });
                         return new Response("합성 응답");
@@ -122,6 +131,18 @@ async function check(page) {
         assert.equal(await status.textContent(), "");
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
     }
+    // 제목이 같아도 다른 분석으로 바뀌었다면 파일을 받지 않고 새 결과를 확인한다.
+    await mode("changed");
+    await buttons.first().click();
+    await page.getByText("변경된 결과 확인",{exact:true}).waitFor();
+    assert.equal((await state("downloads")).length,3);
+    assert(await buttons.first().isDisabled());
+    assert(await buttons.last().isDisabled());
+    await mode("no-success");
+    await page.evaluate(()=>model.open("실패한 분석"));
+    await page.getByText(/측정에 성공한 사진이 없습니다/).first().waitFor();
+    assert(await buttons.first().isDisabled());
+    assert(await buttons.last().isDisabled());
     assert.deepEqual(errors, []);
     console.log("보고서 제목 오류·빈 값·재시도·연속 편집·화면 전환 검사 통과");
 }

@@ -410,8 +410,16 @@ impl App {
         &self,
         max_side: usize,
         tz: Option<i32>,
+        expected: Option<&str>,
     ) -> SessionResult<pg_report::ReportInput> {
-        let json = self.handle.lock().report_input_tz(max_side, tz)?;
+        let json = {
+            let session = self.handle.lock();
+            session.check_result_version(expected)?;
+            if session.stage() == pg_session::Stage::Results && session.is_idle() && !session.has_successful_results() {
+                return Err(SessionError::not_ready("측정에 성공한 사진이 없습니다. 실패 원인을 확인한 뒤 다시 분석하세요."));
+            }
+            session.report_input_tz(max_side, tz)?
+        };
         pg_report::ReportInput::from_json(&json).map_err(|e| {
             SessionError::internal(format!(
                 "보고서 자료를 읽지 못했습니다(프로그램 결함입니다. 화면과 순서를 적어 알려 주세요): {e}"
@@ -423,7 +431,7 @@ impl App {
     fn report_file(&self, req: &Request) -> SessionResult<Response> {
         let html = req.path == "/api/report.html";
         let expected = header_text(req, "X-Report-Title")?;
-        let input = self.report_input(pg_report::figure::MAX_SIDE as usize, tz_of(req))?;
+        let input = self.report_input(pg_report::figure::MAX_SIDE as usize, tz_of(req), req.header("X-Result-Version"))?;
         // 다른 창에서 제목을 바꿨을 수 있으므로 파일에 실제로 쓸 자료와 비교한다.
         if req.header("X-Report-Title").is_some() && input.header.title != expected {
             return Err(SessionError::not_ready(
@@ -509,7 +517,22 @@ impl App {
                 .with_header("Content-Disposition","attachment; filename=\"unet.pt\"")),
             "/api/learning/overlay" => Ok(Response::bytes("image/png",self.training.overlay(req.query_get("id"))?)),
             "/api/roi/tune" => Ok(ok_json(self.tuner.to_json())),
-            "/api/results" => s().results().map(ok_json),
+            "/api/intercept-review" => {
+                let version = req.header("X-Result-Version").ok_or_else(|| bad("결과 번호가 필요합니다."))?;
+                if let Some(id) = req.query_get("ref") {
+                    let position = req.query_get("position").ok_or_else(|| bad("부위를 선택하세요."))?;
+                    let limit = req.query_get("lines").unwrap_or("5").parse::<usize>()
+                        .map_err(|_| bad("시험선 수를 확인하세요."))?;
+                    s().review_plan(version, id, position, limit).map(ok_json)
+                } else {
+                    s().review_results(version).map(ok_json)
+                }
+            }
+            "/api/results" => {
+                let session = s();
+                session.check_result_version(req.header("X-Result-Version"))?;
+                session.results().map(ok_json)
+            }
             "/api/training/sample" => self.training_sample(req),
             "/api/annotation/overview" => Ok(picture_response(&self.original(req.query_get("ref").unwrap_or(""))?.overview()?)),
             "/api/image" => {
@@ -610,6 +633,12 @@ impl App {
         {
             let mut s = self.handle.lock();
             match path.as_str() {
+                "/api/intercept-review" => {
+                    let limit = v.get("lines").and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok())
+                        .ok_or_else(|| bad("시험선 수를 확인하세요."))?;
+                    s.review_counts(&req_str(&v, "version")?, &req_str(&v, "ref")?, &req_str(&v, "position")?,
+                        limit, v.get("counts").ok_or_else(|| bad("구간별 개수가 필요합니다."))?)?;
+                }
                 "/api/images/clear" => {
                     s.clear_images()?;
                     self.training.configure_analysis(&mut s);
@@ -632,6 +661,9 @@ impl App {
                         .ok_or_else(|| bad("약경계 설정은 true 또는 false여야 합니다."))).transpose()?;
                     if importing { s.set_checkpoint_choices(crate::gpu_training::checkpoint_files()); }
                     s.set_model_plan(case, req_num(&v, "value")?, method, contrast, checkpoint, weak)?;
+                }
+                "/api/image/assign" => {
+                    s.assign_image(&req_str(&v, "ref")?, opt_str(&v, "condition")?.as_deref(), opt_str(&v, "die")?.as_deref())?;
                 }
                 "/api/image/remove" => s.remove_image(&req_str(&v, "ref")?)?,
                 "/api/setup" => {
@@ -696,6 +728,11 @@ impl App {
                     "roi" => match s.stage() {
                         pg_session::Stage::Results => s.back_to_roi()?,
                         pg_session::Stage::Collect => {
+                            if let Some(expected) = opt_str(&v, "input_key")?
+                                && s.view().get("input_key").and_then(Value::as_str) != Some(expected.as_str())
+                            {
+                                return Err(SessionError::not_ready("다른 창에서 입력이 바뀌었습니다. 새로고침한 뒤 축척과 조건을 확인하세요."));
+                            }
                             let b = s.collect_blockers();
                             if !b.is_empty() {
                                 return Err(SessionError::not_ready(b.join(" ")));
@@ -747,6 +784,7 @@ impl App {
                 "/api/exclude" => s.exclude(&req_str(&v, "ref")?)?,
                 "/api/restore" => s.restore(&req_str(&v, "ref")?)?,
                 "/api/report/title" => {
+                    s.check_result_version(opt_str(&v, "version")?.as_deref())?;
                     s.set_report_title(&opt_str(&v, "title")?.unwrap_or_default())?
                 }
                 _ => return Err(SessionError::not_found("그런 API 주소가 없습니다.")),

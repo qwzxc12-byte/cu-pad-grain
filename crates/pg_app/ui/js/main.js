@@ -48,7 +48,7 @@ mountDiagnostics(api);
 // ── 머리 ──
 setVersion(readVersion());
 function setVersion(v) {
-    els.version.textContent = v ? "v" + v : "";
+    els.version.textContent = v ? "v" + v + " · R3 검토판" : "";
 }
 
 const steps = stepIndicator({ onSelect: (id) => go(id), onBack: (id) => go(id, { back: true }) });
@@ -188,13 +188,17 @@ function setScreenBusy(container, text) {
     container.setAttribute("aria-busy", "true");
 }
 
-window.addEventListener("popstate", () => {
+window.addEventListener("popstate", async () => {
     const name = screenFromHash() || store.nav().stage;
     if (current && current.name === name) return;
     const st = stepState(name);
     if (st && st.state === "locked") {
         history.replaceState(null, "", "#/" + (current ? current.name : store.nav().stage));
         toast.info(st.label + ": " + st.reason);
+        return;
+    }
+    if(current?.mod?.canLeave && !await current.mod.canLeave()){
+        history.replaceState(null,"","#/"+current.name);
         return;
     }
     show(name, null);

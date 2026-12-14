@@ -3,17 +3,34 @@ import { h } from "./lib/dom.js";
 import { framedBlob } from "./screens/results/grain-edits.js";
 import { openGrainEditor } from "./screens/results/grain-editor.js";
 import { readReviewedSamples, conflict, validateSamples } from "./screens/results/reviewed-sample.js";
-import { checkpointLabel, FINAL_CU } from "./screens/shared/edge-sensitivity.js";
+import { checkpointIssue, checkpointLabel, FINAL_CU } from "./screens/shared/edge-sensitivity.js";
 import { mountEvaluation } from "./evaluation.js";
 import { mountDiagnostics } from "./lib/diagnostics.js";
 
 const api = createApi({token:readToken()});
-let checkingEnvironment = true, evaluating = false, checkpointKeys = [], evaluation;
+let checkingEnvironment = true, gpuUnavailable = false, evaluating = false, checkpointKeys = [], evaluation;
 const el = id => document.getElementById(id);
 const splitNames = {train:"훈련", tune:"검증", test:"최종 평가"};
 let importing = false, exporting = false;
 const panelNames = {truth:"검증 라벨", "canny-40":"Canny 40", before:"학습 전 모델"};
 const samples = new Map();
+// 개인 자료를 브라우저 저장소에 자동 복제하지 않는다. 메모리 목록과 마지막 확인본을 비교한다.
+let storedSet=[], requestedSet=null;
+// 같은 원본·영역을 재교정해도 이전 ZIP의 저장 확인을 재사용하지 않는다.
+const fileVersions = new WeakMap();
+function versionOf(file) {
+    if (!fileVersions.has(file)) fileVersions.set(file, Symbol());
+    return fileVersions.get(file);
+}
+const inventory = () => Array.from(samples, ([key,item])=>[key,versionOf(item.file)]);
+const sameSet = saved => saved && saved.length===samples.size &&
+    saved.every(([key,version])=>samples.has(key) && versionOf(samples.get(key).file)===version);
+window.addEventListener("beforeunload",event=>{
+    if(importing||exporting||(samples.size&&!sameSet(storedSet))){
+        event.preventDefault();
+        event.returnValue="";
+    }
+});
 const openers = [el("open-train"), el("open-tune"), el("open-test"), el("pick-free")];
 let practice = null;
 let step = 1;
@@ -189,7 +206,7 @@ function renderList(split) {
     el("count-"+split).textContent = items.length+"개";
     el("empty-"+split).hidden = items.length > 0;
     el("list-"+split).replaceChildren(...items.map(item => h("li", {},
-        h("span", {text:item.name+" · "+item.area+" px · Die "+item.die}),
+        h("span", {text:item.name+" · "+item.area+" px · Die "+item.die+(item.noBoundary?" · 검수 경계 없음":"")}),
         h("button", {type:"button", class:"ui-btn ui-btn--quiet", text:"목록에서 빼기",
             "aria-label":item.name+" "+item.area+" 목록에서 빼기",
             disabled:exporting || importing, on:{click:() => { samples.delete(item.key); collectionError(null); el("result-status").textContent = ""; el("page-status").textContent = splitNames[split]+" 샘플을 목록에서 뺐습니다. 저장된 파일은 유지됩니다."; render(); el("open-"+split).focus(); }}}))));
@@ -221,7 +238,7 @@ function render() {
     renderList("test");
     const publicCount = Math.min(769, 2*listOf("train").length);
     el("public-patch-count").textContent = publicCount ? "769개 중 회차마다 "+publicCount+"개를 추가합니다. " : "";
-    el("split-summary").textContent = Object.keys(splitNames).map(k=>splitNames[k]+" "+listOf(k).length+"개").join(" · ");
+    el("split-summary").textContent = (samples.size?(trainingKinds().has("synthetic")?"합성 연습 · ":"실측 · "):"")+Object.keys(splitNames).map(k=>splitNames[k]+" "+listOf(k).length+"개").join(" · ");
     el("bundle-note").textContent = samples.size && ["train","tune","test"].every(k=>listOf(k).length)
         ? "세 분할을 포함한 ZIP으로 저장할 수 있습니다."
         : "진행 중에도 저장할 수 있습니다. 최종 비교에는 훈련·검증·최종 평가가 모두 필요합니다.";
@@ -231,16 +248,21 @@ function render() {
     el("next-3").disabled = !reachable(4);
     el("why-3").textContent = reachable(4) ? "" : "검증 데이터를 1개 이상 저장하면 다음으로 갈 수 있습니다.";
     const tests = listOf("test").length;
+    const noBoundary=[...samples.values()].filter(s=>s.split!=="test"&&s.noBoundary).length;
     el("checks").replaceChildren(...checks().map(([ok, good, fix]) => h("li", {class:ok ? "" : "is-bad", text:ok ? good : fix})),
+        ...(noBoundary?[h("li",{class:"is-bad",text:"경계가 없는 훈련·검증 자료 "+noBoundary+"개가 있습니다. 단일 결정립인지 확인하세요."})]:[]),
         ...(tests ? [h("li", {class:"is-info", text:"최종 평가용 "+tests+"개는 이번 학습에 쓰지 않습니다."})] : []));
     el("bundle").disabled = !samples.size || importing || exporting;
+    if(!sameSet(requestedSet))requestedSet=null;
+    el("bundle-saved").hidden=!requestedSet;
+    if(samples.size && !sameSet(storedSet)) el("bundle-note").textContent+=" 현재 구성은 아직 저장을 확인하지 않았습니다.";
     for (const id of ["w-model", "architecture"]) {
         const input = el(id+"-public");
         const enabled = job.public_cu && modelRequest(id).model === "ds-unet";
         el(id+"-public-row").hidden = !enabled;
         if (!enabled) input.checked = false;
         input.disabled = !enabled || submitting || job.state === "running";
-        el(id+"-note").textContent = selectionNote(id);
+        el(id+"-note").textContent = checkpointIssue(modelRequest(id).checkpoint) || selectionNote(id);
     }
     renderJob();
     renderResult();
@@ -260,9 +282,12 @@ function renderJob() {
     const running = job.state === "running";
     const log = job.log || "";
     el("w-model").disabled = submitting || running;
-    el("start").disabled = evaluating || checkingEnvironment || importing || submitting || running || !ready() || job.state === "connecting" || !el("w-epochs").validity.valid || el("w-model").selectedOptions[0]?.disabled;
+    const missingModel = checkpointIssue(modelRequest("w-model").checkpoint);
+    el("start").disabled = !!missingModel || evaluating || checkingEnvironment || gpuUnavailable || importing || submitting || running || !ready() || job.state === "connecting" || !el("w-epochs").validity.valid || el("w-model").selectedOptions[0]?.disabled;
     el("start").textContent = running ? "학습 진행 중…" : evaluating ? "최종 평가 진행 중…" : checkingEnvironment ? "AI 환경 진단 중…" : "GPU 학습 시작";
     el("start-why").textContent = job.state === "connecting" ? (job.error || "서버에 연결하는 중입니다.")
+        : gpuUnavailable && !running ? "GPU를 사용할 수 없습니다. 상단 AI 환경에서 문제를 확인하고 다시 진단하세요."
+        : missingModel && !running ? missingModel
         : !ready() && !running ? "위의 빠진 항목을 채우면 시작할 수 있습니다."
         : evaluating ? "최종 평가가 끝난 뒤 GPU 학습을 시작할 수 있습니다."
         : checkingEnvironment && !running ? "진단이 끝나면 GPU 학습을 시작할 수 있습니다."
@@ -488,7 +513,7 @@ function updateAdvancedForm() {
     el("manifest-fields").hidden = source !== "manifest";
     el("example-note").hidden = source !== "example";
     el("start-advanced").textContent = evaluating ? "최종 평가 진행 중…" : checkingEnvironment ? "AI 환경 진단 중…" : "이 자료로 GPU 학습 시작";
-    el("start-advanced").disabled = evaluating || checkingEnvironment || busy || !filled || job.state === "connecting" || !el("epochs").validity.valid || el("architecture").selectedOptions[0]?.disabled;
+    el("start-advanced").disabled = !!checkpointIssue(modelRequest("architecture").checkpoint) || evaluating || checkingEnvironment || gpuUnavailable || busy || !filled || job.state === "connecting" || !el("epochs").validity.valid || el("architecture").selectedOptions[0]?.disabled;
 }
 
 async function refreshImages() {
@@ -526,7 +551,9 @@ el("existing-files").addEventListener("change", async () => {
     try {
         const restored = [];
         for (const file of files) restored.push(...await readReviewedSamples(file));
+        const emptyBefore=!samples.size;
         addSamples(restored);
+        if(emptyBefore && files.length===1)storedSet=inventory();
         setPractice(restored.every(sample => sourceOf(sample) === "synthetic"));
         const count = split => restored.filter(sample => sample.split === split).length;
         el("page-status").textContent = "샘플 "+restored.length+"개를 불러왔습니다 · 훈련 "+count("train")+"개 · 검증 "+count("tune")+"개"
@@ -566,8 +593,16 @@ el("model").addEventListener("click", async () => {
     try { await api.download("/api/learning/model?id="+encodeURIComponent(job.id), "unet.pt"); }
     catch (error) { el("result-status").textContent = errorText(error); }
 });
+el("bundle-saved").addEventListener("click",()=>{
+    if(!sameSet(requestedSet))return;
+    storedSet=requestedSet;
+    requestedSet=null;
+    el("result-status").textContent="현재 데이터셋의 ZIP을 확인했습니다.";
+    render();
+});
 el("bundle").addEventListener("click", async () => {
     if (!samples.size || importing || exporting) return;
+    const setToSave=inventory();
     const parts = [];
     for (const {file} of samples.values()) {
         const size = new DataView(new ArrayBuffer(4));
@@ -580,7 +615,8 @@ el("bundle").addEventListener("click", async () => {
         if (body.size > 1024**3) throw Error("1 GiB 이하로 샘플을 나눠 저장하세요.");
         const res = await api.raw("/api/annotation/dataset", {method:"POST", body});
         saveBlob(await res.blob(), "cu-grain-dataset.zip");
-        el("result-status").textContent = "데이터셋 ZIP에 manifest.json과 샘플 "+samples.size+"개를 저장했습니다.";
+        requestedSet=setToSave;
+        el("result-status").textContent = "샘플 "+samples.size+"개를 묶어 ZIP 다운로드를 요청했습니다. 파일이 저장됐는지 확인하세요.";
     } catch (e) { el("result-status").textContent = errorText(e); }
     finally { exporting = false; render(); }
 });
@@ -594,13 +630,14 @@ window.addEventListener("focus", refreshCheckpoints);
 window.addEventListener("pagehide", () => { clearTimeout(timer); pollController?.abort(); });
 window.addEventListener("pageshow", event => { if (event.persisted) refresh(); });
 evaluation = mountEvaluation(api, () => ({
-    samples:[...samples.values()], files:checkpointKeys, job, checking:checkingEnvironment, submitting, importing
+    samples:[...samples.values()], files:checkpointKeys, job, checking:checkingEnvironment, gpuUnavailable, submitting, importing
 }), busy => {
     evaluating = busy;
     renderJob();
     updateAdvancedForm();
 });
-mountDiagnostics(api, busy => {
+mountDiagnostics(api, (busy, unavailable) => {
+    gpuUnavailable = unavailable;
     checkingEnvironment = busy;
     evaluation.update();
     renderJob();

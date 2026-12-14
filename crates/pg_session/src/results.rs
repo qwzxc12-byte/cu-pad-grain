@@ -27,7 +27,7 @@ pub(crate) fn metric(unit: Unit, v: Option<f64>) -> Value {
         .map_or(Value::Null, |x| shown(unit, x).to_json())
 }
 
-fn position_of(p: PadPart) -> Position {
+pub(crate) fn position_of(p: PadPart) -> Position {
     match p {
         PadPart::Single => Position::Single,
         PadPart::Upper => Position::Upper,
@@ -441,6 +441,7 @@ fn image_result_json(s: &Session, e: &ImageEntry) -> Value {
     Obj::new()
         .put("ref", e.id.as_str())
         .put("file_name", e.path.file.as_str())
+        .put("die_id", s.die_ids.get(&e.id).map(String::as_str))
         .put("path", e.path.display())
         .put(
             "condition_name",

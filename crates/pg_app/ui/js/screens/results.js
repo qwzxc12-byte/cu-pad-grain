@@ -5,6 +5,7 @@
 
 import { h, clear } from "../lib/dom.js";
 import { errorText } from "../lib/api.js";
+import { reviewControls, reviewPanel } from "./results/review.js";
 import { resultFigures } from "./results/figures.js";
 import { openGrainEditor } from "./results/grain-editor.js";
 import { sensitivityControls } from "./shared/edge-sensitivity.js";
@@ -62,13 +63,13 @@ async function onView(v) {
     const ready = v.results_ready === true;
     if (v.stage !== "results") return;
     S.sensitivity.update(v);
-    const key = JSON.stringify(v.edge_sensitivity || {});
+    const key = JSON.stringify([v.result_version, v.edge_sensitivity || {}]);
     if (!ready || S.settingsKey !== key) {
         S.settingsKey = key;
         S.request?.abort();
         S.request = null;
         if (S.res) {
-            S.reopenProcess = S.viewHost.querySelector(".res-process")?.open;
+            S.reopenProcess = S.viewHost?.querySelector(".res-process")?.open;
         }
         S.res = null;
         paintWaiting(v);
@@ -83,9 +84,10 @@ async function load() {
     const request = new AbortController();
     state.request = request;
     try {
-        const r = await state.ctx.api.get("/api/results", { signal: request.signal });
+        const version=state.ctx.store.get().result_version;
+        const r = await state.ctx.api.get("/api/results", { signal: request.signal, headers:{"X-Result-Version":String(version)} });
         if (S !== state || state.request !== request) return;
-        if (r && r.ready && JSON.stringify(r.edge_sensitivity || {}) === state.settingsKey) {
+        if (r && r.ready && JSON.stringify([version, r.edge_sensitivity || {}]) === state.settingsKey) {
             S.res = r;
             paint();
         } else {
@@ -95,12 +97,29 @@ async function load() {
         }
     } catch (err) {
         if (S === state && !request.signal.aborted) {
+            state.res=null;
+            state.reportBtn.disabled=true;
             clear(S.body);
-            S.body.appendChild(S.ctx.ui.notice({ tone: "error", title: "결과를 읽지 못했습니다", body: errorText(err), actions: [S.ctx.ui.button("다시 읽기", () => load())] }));
+            S.body.appendChild(S.ctx.ui.notice({ tone: "error", title: "결과를 읽지 못했습니다", body: errorText(err), actions: [S.ctx.ui.button("다시 읽기", async () => { await state.ctx.store.refresh(); if(!state.res)await load(); })] }));
         }
     } finally {
         if (state.request === request) state.request = null;
     }
+}
+
+// 좁은 화면에서도 조건·차이·구간을 한 번에 읽을 수 있게 한다.
+function comparisonSummary(conds) {
+    const rows=[];
+    for(const c of conds) for(const part of c.parts||[]){
+        const x=part.comparison;
+        if(!x?.intercept)continue;
+        const d=x.intercept;
+        rows.push(h("div",{class:"res-contrast"},
+            h("strong",{text:x.condition+" − "+x.reference+" · "+part.label}),
+            h("span",{text:minus(d.text)+" nm"}),
+            h("small",{text:d.ci?x.conf+" 구간 "+minus(d.ci)+" nm · "+(d.contains_zero?"0 포함":"0 미포함"):"신뢰구간을 계산할 독립 표본이 부족합니다."})));
+    }
+    return h("div",{class:"res-comparisons"},rows.length?S.ctx.ui.section({title:"평균 절편 길이 차이",lead:"구간에 0이 포함되면 차이의 방향을 확정하기 어렵습니다."},rows):null);
 }
 
 function paintWaiting(v, r) {
@@ -132,7 +151,8 @@ function paintWaiting(v, r) {
 function paint() {
     const { ui } = S.ctx;
     const r = S.res;
-    S.reportBtn.disabled = false;
+    const ok = r.images.filter(im=>im.state.state==="done").length;
+    S.reportBtn.disabled = !ok;
     clear(S.body);
     const conds = Array.isArray(r.conditions) ? r.conditions : [];
     const imgs = Array.isArray(r.images) ? r.images : [];
@@ -141,6 +161,16 @@ function paint() {
     const kinds = new Set(conds.map(kindText));
     const kindLine = kinds.size === 1 ? Array.from(kinds)[0] : "";
 
+    const excluded=imgs.filter(im=>!im.included).length;
+    const missing=imgs.length-excluded-ok;
+    const unverified=imgs.filter(im=>im.included&&(im.scale_note||im.line?.pending||im.unchecked?.length)).length;
+    const summary = "측정 완료 "+ok+"장 · 미산출 "+missing+"장 · 제외 "+excluded+"장";
+    S.body.append(h("div",{class:"res-counts",role:"status"},
+        h("strong",{text:summary}),
+        h("span",{text:!ok?"실패 사유를 확인한 뒤 다시 분석하세요. 보고서로 저장할 값이 없습니다.":
+            (unverified?"검토가 필요한 사진 "+unverified+"장 · ":"")+"독립 Die당 한 장을 기준으로 비교합니다."})));
+    if(S.multi)S.body.append(comparisonSummary(conds));
+    if(ok)S.body.append(reviewPanel(S.ctx,S.ctx.store.get().result_version));
     S.body.appendChild(ui.section({ title: "조건별 결과", lead: kindLine || null }, conditionTable(conds, anyJoint, kinds.size > 1)));
 
     S.viewHost = h("div", { class: "res-view" });
@@ -328,7 +358,7 @@ function conditionTable(conds, anyJoint, showKind) {
         const diff = S.multi ? diffBlock(c) : null;
         if (diff) body.appendChild(h("tr", { class: "res-diff-row" }, h("td", { colspan: String(head.children.length) }, diff)));
     }
-    return h("div", { class: "ui-table-wrap" }, h("table", { class: "ui-table res-table" }, h("thead", {}, head), body));
+    return h("div", { class: "ui-table-wrap", tabIndex:0, role:"region", "aria-label":"조건별 측정표 · 좌우로 이동" }, h("table", { class: "ui-table res-table" }, h("thead", {}, head), body));
 }
 
 function imageTable(imgs, anyJoint) {
@@ -347,7 +377,7 @@ function imageTable(imgs, anyJoint) {
             const tr = h("tr", { class: [!done && "is-dim", i === 0 && "is-first"], dataset: { ref: im.ref } });
             if (i === 0) {
                 tr.appendChild(h("th", { scope: "row", rowspan: span, class: "res-img" },
-                    h("span", { class: "res-img-name", text: im.file_name }),
+                    h("span", { class: "res-img-name", text: im.file_name + (im.die_id ? " · Die "+im.die_id : "") }),
                     h("span", { class: "res-img-cond", text: im.condition_name + (S.caseMixed ? " · " + (im.case_label || "CASE 미정") : "") }),
                     note ? h("span", { class: ["res-img-note", !done && "is-out"], text: note }) : null));
             }
@@ -380,7 +410,7 @@ function imageTable(imgs, anyJoint) {
         });
         S.rowsByRef.set(im.ref, rows);
     }
-    return h("div", { class: "ui-table-wrap" }, h("table", { class: "ui-table ui-table--compact res-table res-table--images" }, h("thead", {}, head), body));
+    return h("div", { class: "ui-table-wrap", tabIndex:0, role:"region", "aria-label":"이미지별 측정표 · 행에서 Enter로 보기" }, h("table", { class: "ui-table ui-table--compact res-table res-table--images" }, h("thead", {}, head), body));
 }
 
 // 이미지의 접합선 칸: 서버가 준 이름(화면·HTML·Excel이 같다).
@@ -420,7 +450,11 @@ function select(ref) {
     if (!im || !result || result.state.state !== "done") return;
     S.selected = ref;
     for (const [key, rows] of S.rowsByRef) {
-        for (const tr of rows) tr.classList.toggle("is-selected", key === ref);
+        for (const tr of rows) {
+            tr.classList.toggle("is-selected", key===ref);
+            if (key===ref)tr.setAttribute("aria-current","true");
+            else tr.removeAttribute("aria-current");
+        }
     }
     releaseFigures();
     clear(S.viewHost);
@@ -441,7 +475,7 @@ function select(ref) {
         metric("접합선", lineName(result));
     }
     const edit = S.ctx.ui.button("학습 데이터 생성", () => openGrainEditor(S.ctx.api, im));
-    S.viewHost.append(h("h3", { class: "res-view-title", text: result.file_name + " · " + result.condition_name }), edit, metrics, figure.el);
+    S.viewHost.append(h("h3", { class: "res-view-title", text: result.file_name + " · " + result.condition_name }), metrics, figure.el, reviewControls(S.ctx, im, result), edit);
     if (result.bond) S.viewHost.appendChild(voidTable(result.bond));
     else if (result.bond_note) S.viewHost.appendChild(h("p", { class: "ui-muted", text: result.bond_note }));
 }

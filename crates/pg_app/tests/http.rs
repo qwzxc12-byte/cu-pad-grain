@@ -405,6 +405,12 @@ fn whole_flow_over_http() {
     ok(&srv.post("/api/report/title", r#"{"title":"시험 보고서"}"#));
     // 제목 확인과 내려받기 사이에 다른 창에서 제목을 바꾼 경우 잘못된 파일을 주지 않는다.
     let host = srv.addr.to_string();
+    // 같은 제목이라도 이전 분석 화면에서는 현재 결과를 저장할 수 없다.
+    for path in ["/api/report.html", "/api/report.xlsx", "/api/results", "/api/intercept-review"] {
+        let stale = srv.raw("GET",path,&[("Host",&host), ("X-Session-Token",&srv.token), ("X-Result-Version","0")],&[]);
+        assert_eq!(stale.status,409, "{path}");
+    }
+    assert_eq!(srv.post("/api/report/title",r#"{"version":"0","title":"이전 창"}"#).status,409);
     let report = |path: &str, title: &str| {
         srv.raw(
             "GET",

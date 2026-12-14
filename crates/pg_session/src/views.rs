@@ -205,6 +205,8 @@ impl Session {
 
     fn collect_image_json(&self, e: &ImageEntry) -> Value {
         Obj::new()
+            .put("source_id", e.fingerprint.as_str())
+            .put("die_id", self.die_ids.get(&e.id).map(String::as_str))
             .put("ref", e.id.as_str())
             .put("file_name", e.path.file.as_str())
             .put("path", e.path.display())
@@ -349,6 +351,10 @@ impl Session {
 
     fn roi_image_json(&self, e: &ImageEntry) -> Value {
         Obj::new()
+            .put("die_id", self.die_ids.get(&e.id).map(String::as_str))
+            .put("px_w_nm", e.decision.scale.px_w_nm)
+            .put("px_h_nm", e.decision.scale.px_h_nm)
+            .put("scale_manual", e.overrides.pixel_size_nm.is_some())
             .put("ref", e.id.as_str())
             .put("file_name", e.path.file.as_str())
             .put("path", e.path.display())
@@ -380,6 +386,7 @@ impl Session {
             .put("image_count", self.images.len())
             .put("progress", self.progress_json())
             .put("report_title", self.report_title())
+            .put("result_version", self.result_version)
     }
 
     fn next_json(action: &str, label: &str, can: bool, reasons: Vec<String>) -> Value {
@@ -453,7 +460,9 @@ impl Session {
                     .filter(|e| e.asks_pixel() && !e.pixel_own)
                     .count();
                 let blockers = self.collect_blockers();
-                v.set("images", Value::Arr(images));
+                let inputs = Value::Arr(images);
+                v.set("input_key", pg_input::sha256_hex(inputs.to_json().as_bytes()));
+                v.set("images", inputs);
                 v.set("conditions", self.conditions_json());
                 v.set(
                     "pixel",

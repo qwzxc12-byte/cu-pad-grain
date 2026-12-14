@@ -109,7 +109,7 @@ export async function readReviewedSamples(file) {
         const [,,w,h] = meta.crop_xywh;
         samples.push({key:[normal(row.original),...meta.crop_xywh].join("/"), id, condition:row.condition, pixels:meta.image_pixels_sha256,
             file:manifest ? singleZip(entries) : file, name:meta.file_name, die:row.die.trim(),
-            split:row.split, area:w+" × "+h, original:row.original, source:meta.source});
+            split:row.split, area:w+" × "+h, original:row.original, source:meta.source, noBoundary:meta.boundary_pixels===0});
     }
     return samples;
 }

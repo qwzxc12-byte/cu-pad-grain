@@ -18,12 +18,26 @@ export function resultFigures(ctx, im, result) {
     const rawHost = h("div");
     const overlayHost = h("div");
     const options = { height: "short", sourceWidth: im.width, sourceHeight: im.height };
-    const raw = ui.createViewer(rawHost, { ...options, label: im.file_name + " 원본", legend: false });
-    const overlay = ui.createViewer(overlayHost, { ...options, label: im.file_name + " 분석 결과", legend: true });
+    // 원본 영상 좌표의 중심과 배율을 연결한다. 반대쪽에서 적용한 변경은 다시 보내지 않는다.
+    const link=h("input",{type:"checkbox",checked:true});
+    const applied=new WeakMap();
+    let paired=false;
+    function mirror(from,to,v){
+        if(!paired || !active || !link.checked)return;
+        const last=applied.get(from);
+        if(last&&last.z===v.z&&last.tx===v.tx&&last.ty===v.ty)return;
+        applied.set(from,v);
+        to.zoomTo(v.z,(from.viewport.clientWidth/2-v.tx)/v.z,(from.viewport.clientHeight/2-v.ty)/v.z);
+        applied.set(to,to.getView());
+    }
+    const raw = ui.createViewer(rawHost, { ...options, onViewChange:v=>mirror(raw,overlay,v), label: im.file_name + " 원본", legend: false });
+    const overlay = ui.createViewer(overlayHost, { ...options, onViewChange:v=>mirror(overlay,raw,v), label: im.file_name + " 분석 결과", legend: true });
     const roi = im.shape || {};
     const caption = roi.roi_edited ? "분석 결과 · 수정한 ROI" : "분석 결과 · 자동 ROI";
     const status = h("p", { role: "status", class: "ui-muted", text: "그림을 불러오는 중입니다…" });
+    link.addEventListener("change",()=>{ applied.delete(raw); mirror(raw,overlay,raw.getView()); });
     const el = h("div", { class: "res-figures" },
+        h("label",{class:"res-sync"},link," 원본과 분석 결과 확대·이동 함께하기"),
         h("div", { class: "res-pair" },
             h("figure", {}, h("figcaption", { text: "입력 원본" }), rawHost),
             h("figure", {}, h("figcaption", { text: caption }), overlayHost)), status);
@@ -51,6 +65,8 @@ export function resultFigures(ctx, im, result) {
                 overlay.setBond({ y0: roi.bond.y0, slope: roi.bond.slope, state: roi.bond.source || roi.bond.state, editable: false });
             }
             overlay.fitAll();
+            paired=true;
+            mirror(overlay,raw,overlay.getView());
             status.hidden = true;
         } catch (err) {
             if (active) status.textContent = err.message + " 이미지 줄을 다시 눌러 주세요.";

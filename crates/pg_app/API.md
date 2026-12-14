@@ -58,6 +58,7 @@ pg_httpd가 거절한 요청(토큰·Host·Origin)은 403 `{"error": "문장"}`�
 | 주소 | 응답 |
 |---|---|
 | `/api/view` | 지금 단계의 세션 보기(4절) |
+| `/api/intercept-review` | `X-Result-Version` 필수. 현재 수동 대조 내역을 받는다. `?ref=…&position=single&lines=5`를 주면 자동값과 조건 이름이 없는 시험선만 받는다. 부위는 single, upper, lower 중 하나이며 방향별 최대 선 수는 5·10·20·64다. |
 | `/api/results` | 결과 표(5절). `results` 단계에서만 |
 | `/api/image?ref=&kind=&max=&format=` | 그림. `kind`: `base`(분석용 영상), `thumb`(긴 변 256 이하), `boundaries`(grain 경계 투명 PNG, 분석 뒤), `voids`(void 투명 PNG: 의심 주황·확정 빨강, void를 찾은 뒤). `max` 긴 변(16~8192, 기본 1600), `format` `png`(기본)·`jpeg`. 머리말 `X-Image-Scale`(원본 몇 화소가 그림 1화소), `X-Image-Width`, `X-Image-Height` |
 | `/api/report.html?tz=` / `/api/report.xlsx?tz=` | 보고서 파일(`Content-Disposition: attachment`, `X-File-Name`). `results` 단계에서 분석이 끝난 뒤. `tz`는 UTC보다 앞선 분(한국 540). 선택 머리말 `X-Report-Title`에 화면에서 확인한 제목을 `encodeURIComponent`로 보내면 실제 파일 제목이 다를 때 409로 중단 |
@@ -76,6 +77,8 @@ PNG 미리보기는 긴 변 기준 최대 640화소이며, Watershed 색상 지�
 모든 단계에 공통으로 있는 키: `stage`, `stage_label`, `steps`, `program_version`, `memory_notice`, `image_count`,
 `seq`(보기의 차례 번호. 더 큰 쪽이 새 상태이고, 이미 받은 것보다 작은 보기는 버린다),
 `progress`(void 검출·분석 진행. `running`이면 화면이 1초마다 다시 읽는다), `report_title`(정한 제목, 없으면 조건 이름으로 만든 제목).
+
+세션 보기의 `result_version`은 새 분석이나 분석 설정 변경 때 증가한다. 결과 조회와 HTML·Excel 저장에서 `X-Result-Version` 머리말을 보내고 제목 변경 시 `version` 문자열을 보내면 결과 교체 시 409를 돌려준다. 입력에서 ROI로 갈 때 `input_key`를 보내면 현재 사진·조건·축척과 대조한다. 중복 원본이나 같은 Die ID는 대표 사진 한 장만 남겨야 한다.
 
 ### 4.1 1 입력(`collect`)
 
@@ -98,6 +101,8 @@ PNG 미리보기는 긴 변 기준 최대 640화소이며, Watershed 색상 지�
 ```json example=view_collect
 {
   "stage": "collect",
+  "result_version": 0,
+  "input_key": "입력값 SHA-256",
   "stage_label": "1 입력",
   "steps": [{ "step": 1, "id": "collect", "label": "입력", "current": true }],
   "program_version": "0.3.1",
@@ -111,6 +116,8 @@ PNG 미리보기는 긴 변 기준 최대 640화소이며, Watershed 색상 지�
       "file_name": "die 0.tif",
       "path": "로트/조건 A/die 0.tif",
       "condition": "f0123456789ab",
+      "source_id": "원본 SHA-256",
+      "die_id": null,
       "condition_name": "조건 A",
       "case": "case1",
       "auto_case": "case1",
@@ -174,6 +181,10 @@ PNG 미리보기는 긴 변 기준 최대 640화소이며, Watershed 색상 지�
   "stage": "roi",
   "images": [
     {
+      "die_id": null,
+      "px_w_nm": 8,
+      "px_h_nm": 8,
+      "scale_manual": false,
       "ref": "i0123456789ab",
       "file_name": "die 0.tif",
       "path": "로트/조건 A/die 0.tif",
@@ -340,6 +351,7 @@ ROI·결과 단계의 세션 보기와 결과 응답에는 `edge_sensitivity`가
       "ref": "i0123456789ab",
       "file_name": "die 0.tif",
       "path": "로트/조건 A/die 0.tif",
+      "die_id": null,
       "condition_name": "조건 A",
       "case": "case1",
       "case_label": "CASE 1 접합 pad",
@@ -410,6 +422,8 @@ ROI·결과 단계의 세션 보기와 결과 응답에는 `edge_sensitivity`가
 | `/api/example` | `{}` | collect | 예시 이미지(합성, 조건 2개 × 3장) 넣기. 응답에 `ids` |
 | `/api/images/clear` | `{}` | collect | 올린 이미지 모두 지우기 |
 | `/api/settings/edge-sensitivity` | `{case: "case1"\|"case2", value: 0~100 정수}` | roi·results | 민감도와 선택 필드 `method`(검출), `contrast`(전처리)를 함께 적용한다. `contrast`는 `standard`, `local_clahe`, `weak_steps` 중 하나다. 생략한 필드는 현재 선택을 유지한다. 결과 단계에서는 그 CASE의 분석 대상 이미지를 다시 계산한다. 전처리·방법·민감도가 모두 같으면 현재 결과를 사용한다. |
+| `/api/intercept-review` | `{version,ref,position,lines,counts}` | results | version은 문자열. counts는 순서대로 시험선마다 Cu 구간별 교차점 정수의 배열을 넣는다. 0도 명시한다. 동일 사진·부위 대조는 최신 값으로 교체한다. |
+| `/api/image/assign` | `{ref, condition?, die?}` | collect | 사진별 조건과 Die ID 지정. 빈 조건은 폴더 설정으로 돌아간다. |
 | `/api/image/remove` | `{ref}` | collect | 이미지 하나 지우기 |
 | `/api/setup` | `{condition?: 조건 id(없으면 모든 조건), case?: "case1"\|"case2"\|"auto", missing_case?: "case1"\|"case2"\|"auto", analysis?: "grain"\|"joint"}` | collect | 시편·분석 고르기. CASE 2는 늘 결정 size로 분석한다. `missing_case`는 장비 정보로 CASE를 알 수 없는 이미지에만 쓴다(조건의 `case`를 고르지 않았을 때) |
 | `/api/pixel-size` | `{pixel_size_nm: 수 \| null, ref?}` | collect | `ref`가 없으면 장비 정보에 픽셀 크기가 없는 이미지 모두에 같은 값(0.001~1000000 nm/px. 따로 넣은 이미지는 그대로). `ref`를 주면 그 이미지에만(장비 정보에 있으면 `bad_request`). 응답에 `changed`(바꾼 장수) |
@@ -439,7 +453,7 @@ ROI·결과 단계의 세션 보기와 결과 응답에는 `edge_sensitivity`가
 
 결과 화면은 `/api/training/sample?ref=…&x=…&y=…&w=…&h=…`를 사용한다. 좌표는 데이터 바를 자른 분석용 영상의 원래 픽셀 기준이다. GET은 4바이트 little-endian JSON 길이, UTF-8 JSON, 회색 8비트 픽셀, little-endian u32 grain 번호를 순서대로 반환한다. 두 지도 모두 행 우선이다.
 
-POST는 같은 좌표와 길이 접두어를 쓰며 헤더에 `revision`, `die`, `split`, `reviewed`를 담는다. 뒤에 교정한 u32 번호 지도와 픽셀당 1바이트 표시(0 일반, 1 불확실, 2 확정한 약한 경계)를 보낸다. 응답은 선택 범위의 학습 샘플 ZIP이다. Cu 영역, 최근 분석 지문과 검토 여부를 검사한다. 학습·조정·최종 평가용 ZIP을 한 폴더에 각각 풀고 `python tools/grain_nn.py index --dataset <폴더>/dataset.json`을 실행하면 die와 원본의 중복 분할을 검사하고 학습 목록을 만든다.
+POST는 같은 좌표와 길이 접두어를 쓰며 헤더에 `revision`, `die`, `split`, `reviewed`를 담는다. 뒤에 교정한 u32 번호 지도와 픽셀당 1바이트 표시(0 일반, 1 불확실, 2 확정한 약한 경계)를 보낸다. 응답은 선택 범위의 학습 샘플 ZIP이다. Cu 영역, 최근 분석 지문과 검토 여부를 검사한다. 경계 화소가 0개인 범위는 헤더에 `no_boundary_confirmed: true`를 명시해야 한다. 저장한 `sample.json`에도 경계 없음 확인 여부를 기록한다. 학습·조정·최종 평가용 ZIP을 한 폴더에 각각 풀고 `python tools/grain_nn.py index --dataset <폴더>/dataset.json`을 실행하면 die와 원본의 중복 분할을 검사하고 학습 목록을 만든다.
 
 ### 코드 에이전트 연결
 

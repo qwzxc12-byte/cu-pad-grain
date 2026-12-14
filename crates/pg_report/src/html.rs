@@ -229,7 +229,8 @@ fn cover(ctx: &Ctx<'_, '_>, out: &mut String) {
     };
     item("보고서를 만든 시각", &h.created_at);
     let (n_in, n_out) = p.counts();
-    item("이미지 수", &format!("분석한 {n_in}장 · 뺀 {n_out}장"));
+    let success = p.input.images.iter().filter(|im| im.is_included() && !im.parts.is_empty()).count();
+    item("이미지 수", &format!("측정 완료 {success}장 · 미산출 {}장 · 제외 {n_out}장", n_in.saturating_sub(success)));
     if !h.author.trim().is_empty() {
         item("작성자", &h.author);
     }

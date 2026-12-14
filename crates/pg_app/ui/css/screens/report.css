@@ -9,3 +9,18 @@
 .screen-report .rep-status.is-error { color: var(--err-ink); }
 .screen-report .rep-status { overflow-wrap: anywhere; }
 .screen-report .rep-actions .ui-btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+
+.screen-report .rep-review {margin-bottom:16px;}
+.rep-review h3 {font-size:1rem;margin:8px 0 0;}
+.rep-review .rep-condition {display:flex;flex-wrap:wrap;gap:4px 18px;justify-content:space-between;padding:8px 0;border-top:1px solid var(--line);overflow-wrap:anywhere;}
+.rep-review .rep-caution {color:var(--warn-ink);font-weight:600;}
+.rep-review p {margin:0;}
+
+.screen-report .rep-review {margin:0;min-width:0;}
+.screen-report .ui-section {gap:12px;}
+@media(min-width:940px) {
+ .screen-report {display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);max-width:1220px;align-items:start;}
+ .screen-report > * {grid-column:1/-1;min-width:0;}
+ .screen-report .rep-review {grid-column:1;}
+ .screen-report > .ui-section {grid-column:2;}
+}

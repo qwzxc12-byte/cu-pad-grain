@@ -16,6 +16,7 @@ pub struct TrainingImage {
     scale: (Option<f64>, Option<f64>),
     voids: Option<Arc<BondVoidDetection>>,
     revision: String,
+    analysis_method: Option<String>,
     fingerprint: String,
     filename: String,
     condition: String,
@@ -39,6 +40,7 @@ impl Session {
             analysis: Some(analysis),
             voids: entry.current_voids().cloned(),
             revision,
+            analysis_method: entry.case().map(|case| self.settings(case).edge_method.id().to_owned()),
             fingerprint: entry.fingerprint.clone(),
             filename: entry.path.file.clone(),
             condition: self.condition_name_of(entry.condition.as_deref()).unwrap_or_default(),
@@ -65,7 +67,7 @@ impl TrainingImage {
         let decision = pg_input::decide(&image.meta, &Default::default(), &Default::default());
         let revision = pg_input::sha256_hex(format!("manual-cu-v1/{}", image.fingerprint).as_bytes());
         Ok(Self { gray: Arc::new(image.image), scale: (decision.scale.px_w_nm,decision.scale.px_h_nm),
-            analysis:None, voids:None, revision, fingerprint:image.fingerprint, filename:name.to_owned(),
+            analysis:None, voids:None, analysis_method:None, revision, fingerprint:image.fingerprint, filename:name.to_owned(),
             condition:String::new(), synthetic:image.meta.synthetic_sample, version:version.to_owned() })
     }
 
@@ -178,6 +180,8 @@ impl TrainingImage {
         let mut voids = pgm.clone();
         let mut row = Vec::with_capacity(crop.w);
         let mut valid_interior = false;
+        let mut boundaries = 0usize;
+        let mut excluded = 0usize;
         for y in 0..crop.h {
             let start = (crop.y + y) * self.gray.w + crop.x;
             image.extend_from_slice(&self.gray.data[start..start + crop.w]);
@@ -195,6 +199,8 @@ impl TrainingImage {
                 let edge_to = |j| label(j) != 0 && label(j) != id && flags[j] != 1;
                 let edge = id != 0 && ((x + 1 < crop.w && edge_to(i + 1))
                     || (y + 1 < crop.h && edge_to(i + crop.w)));
+                boundaries += usize::from(edge && f != 1);
+                excluded += usize::from(id == 0 || f == 1);
                 roi.push(if id != 0 { 255 } else { 0 });
                 uncertain.push(if f == 1 { 255 } else { 0 });
                 weak.push(if f == 2 && edge { 255 } else { 0 });
@@ -211,6 +217,9 @@ impl TrainingImage {
         if !valid_interior {
             return Err(SessionError::bad_request("학습에 사용할 수 있는 Cu 내부 픽셀이 없습니다. 검토 범위와 불확실 표시를 확인하세요."));
         }
+        if boundaries == 0 && header.get("no_boundary_confirmed").and_then(Value::as_bool) != Some(true) {
+            return Err(SessionError::bad_request("검수할 경계가 없습니다. 경계가 없는 범위인지 확인해 주세요."));
+        }
         add("image.pgm", &image)?;
         add("roi.pgm", &roi)?;
         add("labels.u32", labels)?;
@@ -224,11 +233,18 @@ impl TrainingImage {
             .filter(|n| n.is_finite() && *n > 0.0 && *n <= 1e6)
             .ok_or_else(|| SessionError::bad_request("보정된 가로·세로 화소 크기(nm/px)를 입력하세요."));
         let origin = if cnn_applied { "human_reviewed_ds_unet" } else if agent_assisted { "human_reviewed_agent" }
-            else if self.analysis.is_none() { "human_manual" } else { "human_reviewed_s5" };
+            else if self.analysis.is_none() { "human_manual" }
+            else if self.analysis_method.as_deref() == Some("r3_ds_pair") { "human_reviewed_r3" }
+            else { "human_reviewed_s5" };
         let metadata = Obj::new().put("source", source).put("file_name", &self.filename)
             .put("image_pixels_sha256", self.pixel_identity())
             .put("original_sha256", &self.fingerprint).put("image_size", vec![self.gray.w, self.gray.h])
             .put("crop_xywh", bounds.to_vec()).put("reviewed", true)
+            .put("boundary_pixels", boundaries).put("excluded_pixels", excluded)
+            .put("no_boundary_confirmed", boundaries == 0)
+            .put_opt("analysis_method", self.analysis_method.as_deref())
+            .put("edit_actions", header.get("edit_actions").and_then(Value::as_u64).unwrap_or(0))
+            .put("labels_sha256", pg_input::sha256_hex(labels))
             .put("label_origin",origin).put("cnn_preview_seen",cnn_seen).put("agent_assisted",agent_assisted)
             .put_opt("cnn_model", (cnn_seen || cnn_applied).then_some("ZPR19 DS U-Net / synthetic adaptation epoch 6 / threshold 0.65"))
             .put("annotation_protocol","cu-ion-manual-v1").put("reference_doi","10.3390/nano16211424")

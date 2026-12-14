@@ -68,3 +68,33 @@
 @media (max-width: 520px) {
   .res-stage-grid { grid-template-columns: 1fr; }
 }
+
+.res-counts,.res-contrast {display:flex;flex-wrap:wrap;align-items:center;gap:6px 18px;padding:10px 0;}
+.res-counts span,.res-contrast small {font-size:var(--fs-small);color:var(--ink-soft);}
+.res-contrast {border-top:1px solid var(--line);font-variant-numeric:tabular-nums;overflow-wrap:anywhere;}
+.res-contrast span {font-size:1.12em;font-weight:650;}
+.res-comparisons:empty {display:none;}
+.res-sync {display:flex;align-items:center;gap:6px;padding:6px 0;cursor:pointer;min-height:36px;}
+.res-table--images tr[aria-current=true] .res-img-name::before {content:"✓ ";font-weight:700;}
+@media(forced-colors:active) { .res-table--images tr[aria-current=true] {outline:2px solid Highlight;outline-offset:-2px;} }
+@media(max-width:760px){.res-contrast strong,.res-contrast small{flex-basis:100%}.res-contrast strong{overflow-wrap:anywhere}.res-table--images .res-img-name{white-space:normal;max-width:12em;overflow-wrap:anywhere;}}
+
+.res-manual, .manual-actions, .manual-count header {display:flex;gap:8px 14px;align-items:center;justify-content:space-between;flex-wrap:wrap;}
+.res-manual {border-top:1px solid var(--line);padding:14px 0;}
+.res-manual>div {flex:1 1 250px;}
+.res-manual p {margin:4px 0;color:var(--ink-soft);font-size:var(--fs-small);}
+.res-manual select {width:auto;max-width:100%;}
+.res-review:empty {display:none;}
+.res-review {overflow-wrap:anywhere;}
+.review-memo {white-space:pre-line;}
+.res-review summary {cursor:pointer;padding:8px 0;}
+.manual-count {box-sizing:border-box;width:min(1120px,96vw);max-height:96vh;color:var(--ink);background:var(--paper);border:1px solid var(--line);border-radius:14px;padding:16px;overflow:auto;}
+.manual-count::backdrop {background:var(--paper-2,#f4f5f6);}
+.manual-count h2 {margin:0;font-size:1.15rem;}
+.manual-count p {margin:8px 0;}
+.manual-metrics {font-variant-numeric:tabular-nums;}
+.manual-stage {min-width:0;margin-top:8px;}
+.manual-stage .ui-viewer-viewport {height:clamp(185px,43vh,540px);}
+.manual-actions {position:sticky;bottom:-16px;background:var(--paper);border-top:1px solid var(--line);padding:10px 0;}
+.manual-actions[hidden] {display:none;}
+@media (max-height:520px), (max-width:580px){.manual-actions{position:static;}.manual-count{padding:10px;}}

@@ -54,3 +54,15 @@
     .grain-editor .ge-stage { height: clamp(220px, 50vh, 560px); }
 }
 
+
+.grain-editor .ge-footer .ge-quality {margin:0;line-height:1.45;font-size:.9rem;}
+.grain-editor .ge-receipt {display:flex;align-items:stretch;flex-direction:column;background:var(--paper-2);padding:8px;border-radius:8px;}
+.grain-editor .ge-receipt p {margin:0;line-height:1.45;}
+.grain-editor .ge-footer,.grain-editor .ge-side {overflow-wrap:anywhere;}
+.grain-editor .ge-status {overflow-wrap:anywhere;}
+@media(min-width:901px) and (min-height:570px) {
+ .grain-editor .ge-view {position:sticky;top:0;}
+ .grain-editor .ge-stage {height:clamp(240px,62vh,740px);}
+}
+@media(max-width:560px){.grain-editor {padding:12px;} .grain-editor header h2{font-size:1.03rem;}}
+

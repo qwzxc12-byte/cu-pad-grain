@@ -1,7 +1,7 @@
 import { errorText } from "./lib/api.js";
 import { framedBlob } from "./screens/results/grain-edits.js";
 import { readReviewedSamples, validateSamples } from "./screens/results/reviewed-sample.js";
-import { checkpointChoices, checkpointLabel, FINAL_CU } from "./screens/shared/edge-sensitivity.js";
+import { checkpointChoices, checkpointIssue, checkpointLabel, FINAL_CU } from "./screens/shared/edge-sensitivity.js";
 import { mountEvaluationReport } from "./evaluation-report.js";
 
 const el = id => document.getElementById(id);
@@ -82,20 +82,26 @@ export function mountEvaluation(api, context, onBusy) {
         const saved = source.value==="dataset";
         el("eval-upload").hidden = !saved;
         el("eval-manage").hidden = saved;
-        const summary = sampleSummary(saved ? selected : ctx.samples);
+        const rows = saved ? selected : ctx.samples;
+        const summary = sampleSummary(rows);
+        const empty = rows.filter(row=>row.split==="test"&&row.noBoundary).length;
+        if(empty)summary.text+=" · 검수 경계 없음 "+empty+"장";
         el("eval-counts").textContent = saved && loading ? "ZIP을 확인하고 있습니다." :
             saved && badDataset ? badDataset : summary.text;
         let issue = "";
         if (ctx.job.state==="running" || ctx.submitting) issue = "학습을 마친 뒤 평가할 수 있습니다.";
         else if (ctx.checking || waiting) issue = "환경과 실행 상태를 확인하고 있습니다.";
+        else if (ctx.gpuUnavailable) issue = "GPU를 사용할 수 없습니다. 상단 AI 환경에서 문제를 확인하고 다시 진단하세요.";
         else if ((saved && loading) || (!saved && ctx.importing)) issue = "자료를 불러오고 있습니다.";
         else if (saved && (!picker.files[0] || badDataset)) issue = "저장한 데이터셋 ZIP을 선택하세요.";
         else if (!summary.complete) issue = "훈련·검증·최종 평가 자료가 모두 필요합니다.";
+        else if (empty && empty===rows.filter(row=>row.split==="test").length) issue = "최종 평가 사진에 검수 경계가 없습니다. 경계를 검수한 사진을 추가하세요.";
         for (const side of sides) {
             const id = "eval-"+side;
             const value = el(id).value;
             const f = el(id+"-file").files[0];
             el(id+"-upload").hidden = value!=="file";
+            if (!issue && value.startsWith("catalog:")) issue = checkpointIssue(value.slice(8));
             if (!issue && (!value || value==="file" && (!f?.size || !/\.pt$/i.test(f.name)))) {
                 issue = fields[side]+" 모델에 사용할 .pt 가중치를 선택하세요.";
             }

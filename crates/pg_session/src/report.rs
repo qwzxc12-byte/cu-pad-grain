@@ -472,7 +472,17 @@ fn image_json(
         .put("analysis_height", e.gray.h)
         .put("pad_kind", if pair { "pair" } else { "single" })
         .put("pad_kind_by_user", false)
-        .put("review_note", review_note(e, bond_missing))
+        .put("review_note", {
+            let mut note = review_note(e, bond_missing);
+            for row in s.review_notes(e) {
+                note.push_str(" · ");
+                note.push_str(&row);
+            }
+            if let Some(die) = s.die_ids.get(&e.id) {
+                note.push_str(&format!(" · Die ID {die}"));
+            }
+            note
+        })
         .put("pad_edited", e.roi_edited())
         .put("region_source", e.region_source().code())
         .put("outline_auto", pts(&e.cu_roi.outline))
@@ -567,12 +577,12 @@ pub(crate) fn report_input(s: &Session, max_side: usize, tz: Option<i32>) -> Ses
             Obj::new()
                 .put("title", s.report_title())
                 .put("author", "")
-                .put("memo", "")
+                .put("memo", s.review_summary().0)
                 .put("created_at", now.as_str())
                 .put("program_version", s.program_version.as_str())
                 .build(),
         )
-        .put("result_version", 1)
+        .put("result_version", s.result_version)
         .put("confirmed_at", now.as_str())
         .put("compare", setup_json(&opts))
         .put("case_settings", Value::Arr(case_settings))

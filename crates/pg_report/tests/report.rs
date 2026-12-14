@@ -102,7 +102,7 @@ fn b_html_is_well_formed_and_uses_screen_words() {
     for s in [
         "한눈 요약",
         "보고서를 만든 시각",
-        "분석한 20장 · 뺀 4장",
+        "측정 완료 20장 · 미산출 0장 · 제외 4장",
         "CASE 1 접합 pad",
         "CASE 2 FIB 구조물",
         "분석 1 결정 size",

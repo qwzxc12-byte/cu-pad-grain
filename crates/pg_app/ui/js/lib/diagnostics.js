@@ -26,7 +26,14 @@ export function mountDiagnostics(api, onBusy = () => {}) {
             h("dd", { text: detail })
         ]));
         retry.disabled = busy;
-        onBusy(busy);
+        // 가중치 하나가 없어도 다른 모델과 Canny는 계속 쓸 수 있다.
+        const failed=checks.filter(c=>!c.ok).map(c=>c.name);
+        const unavailable=!ready&&!busy&&(!checks.length||failed.some(name=>["Python","전처리","필수 패키지","GPU 연산"].includes(name)));
+        trigger.dataset.r3Failed = String(failed.includes("R3 가중치") || failed.includes("R3 추론과 병합"));
+        trigger.dataset.finalFailed = String(failed.includes("0.4.33 최종 학습 모델") || failed.includes("최종 모델 추론"));
+        trigger.dataset.gpu=busy?"checking":unavailable?"unavailable":"ready";
+        trigger.dispatchEvent(new Event("gpu-change"));
+        onBusy(busy,unavailable);
     }
 
     async function check(refresh) {

@@ -13,7 +13,7 @@
 <script type="module" src="js/training.js"></script>
 </head>
 <body class="train-page">
-<header><div><strong>Cu pad grain size 분석</strong><button type="button" class="ui-btn ui-btn--small ai-diagnostics" id="ai-diagnostics" aria-haspopup="dialog" aria-live="polite">AI 진단 중</button><a href="./">분석 화면</a></div></header>
+<header><div><strong>Cu pad grain size 분석</strong><button type="button" class="ui-btn ui-btn--small ai-diagnostics" id="ai-diagnostics" aria-haspopup="dialog" aria-live="polite">AI 진단 중</button><a href="./">기본 분석으로</a></div></header>
 <main>
   <nav class="work-nav" aria-label="학습 및 평가">
     <a id="training-link" href="#training" aria-current="page">데이터 관리와 학습</a>
@@ -21,7 +21,7 @@
   </nav>
   <div id="training-view">
   <h1 id="training-title" tabindex="-1">경계 학습 데이터 만들기</h1>
-  <p class="intro">추가 학습 없이 비교하려면 최종 평가에서 0.4.33 최종 학습 모델 <code>cu-grain-0.4.33-final.pt</code>를 고르세요.</p>
+  <p class="intro">기본 분석은 R3 DS 384로 시작합니다. 이곳에서 추가 학습하거나 최종 평가에서 두 모델을 비교해도 분석 기본값은 바뀌지 않습니다.</p>
   <nav aria-label="진행 단계"><ol class="wiz-steps" id="steps">
     <li><button type="button" data-step="1"><span class="wiz-num">1</span><span class="wiz-name">시작</span><small></small></button></li>
     <li><button type="button" data-step="2"><span class="wiz-num">2</span><span class="wiz-name">훈련 데이터</span><small></small></button></li>
@@ -36,9 +36,11 @@
     <div class="wiz-actions">
       <button type="button" class="ui-btn" id="add-existing">샘플·데이터셋 ZIP 불러오기</button>
       <button type="button" class="ui-btn" id="bundle" disabled>데이터셋 ZIP 저장</button>
+      <button type="button" class="ui-btn" id="bundle-saved" hidden>데이터셋 ZIP 확인 완료</button>
       <a href="#evaluation" class="ev-enter">최종 평가로 이동</a>
     </div>
     <p class="wiz-note" id="bundle-note"></p>
+    <p class="wiz-note">현재 목록은 이 창에서만 유지됩니다. 닫거나 새로고침하기 전에 데이터셋 ZIP을 저장하세요.</p>
     <p class="wiz-error" id="split-error" role="alert" tabindex="-1" hidden></p>
     <p id="result-status" role="status"></p>
     <details id="test-panel">
@@ -64,7 +66,7 @@
       <li><b>훈련 데이터</b>는 모델이 배우는 정답입니다.</li>
       <li><b>검증 데이터</b>는 학습이 끝난 뒤 점수를 매기는 정답입니다. 훈련에 쓰지 않은 다른 Die·다른 원본에서 만듭니다.</li>
       <li>편집기 색 · <span class="sw sw-edge"></span>초록 grain 경계 · <span class="sw sw-weak"></span>파랑 약한 경계 · <span class="sw sw-unknown"></span>주황 불확실(학습 제외)</li>
-      <li>저장할 때마다 다운로드 폴더에 샘플 ZIP이 하나씩 남습니다. 창을 닫았다가 이어서 할 때 위 버튼으로 한꺼번에 고르세요.</li>
+      <li>저장할 때마다 샘플 ZIP을 내려받습니다. 파일이 저장됐는지 확인하세요. 창을 닫았다가 이어서 할 때 위 버튼으로 한꺼번에 고르세요.</li>
     </ul>
   </section>
 
@@ -120,6 +122,7 @@
         <div><label for="w-epochs">학습 반복 횟수 (epoch)</label><input id="w-epochs" type="number" value="12" min="1" max="1000" step="1" required></div>
         <div><label for="w-model">학습 시작 가중치</label><select id="w-model" aria-describedby="w-model-note"><option value="ds-unet">기존 DS U-Net · 기본 전이학습</option><option value="local-unet">U-Net · 처음부터 학습</option></select></div>
       </div>
+      <p class="wiz-note">새 분석은 R3 DS 384로 시작합니다. 아래 학습은 선택한 시작 가중치에서 진행되며 분석 기본값은 바뀌지 않습니다.</p>
       <p id="w-model-note" class="wiz-note" role="status"></p>
       <div id="w-model-public-row" class="train-public" hidden>
         <label><input id="w-model-public" type="checkbox" aria-describedby="w-public-help"> 실제 Cu 현미경 경계 패치로 보조 훈련</label>

@@ -1185,6 +1185,7 @@ export function createViewer(host, opts) {
     let kbBurst = null;
     let kbTimer = null;
     function keyMoveBegin(kind) {
+        if (kbTimer && kbBurst?.kind !== kind) flushEdits();
         const now = performance.now();
         if (!kbBurst || kbBurst.kind !== kind || now - kbBurst.t > 1200) pushHistory(kind);
         kbBurst = { kind, t: now };
