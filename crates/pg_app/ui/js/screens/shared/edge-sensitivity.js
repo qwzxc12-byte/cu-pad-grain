@@ -21,6 +21,7 @@ export function saveBoundaryPlan(api, draft) {
     });
 }
 
+export const DEFAULT_R3 = "r3-ds384.pt";
 export const FINAL_CU = "cu-grain-0.4.33-final.pt";
 
 // ROI 설정과 최종 평가에서 같은 규칙으로 가중치 후보를 표시한다.
@@ -33,10 +34,16 @@ export function checkpointChoices(files, pair) {
 
 export function checkpointLabel(id) {
     if (id === FINAL_CU) return "Cu grain 0.4.33 · 최종 학습 모델";
-    if (id === "r3-ds384.pt") return "R3 DS 384 · 배포 기준";
+    if (id === DEFAULT_R3) return "R3 DS 384 · 배포 기준";
     if (id === "r3-convnext384.pt") return "R3 ConvNeXt 384 · 비교용";
     const imported = /^local\/([0-9a-f]{64})--(.+)$/u.exec(id);
     return imported ? imported[2] + " · " + imported[1].slice(0, 8) : id;
+}
+
+export function preferredCheckpoint(choices, pair) {
+    // 기본 모델이 없어도 0.4.33이나 사용자 가중치로 자동 교체하지 않는다.
+    if (pair) return choices.includes(DEFAULT_R3) ? DEFAULT_R3 : "";
+    return choices[0] || "";
 }
 
 function settingsFields(ui, config, key, onEdit = () => {}) {
@@ -49,7 +56,7 @@ function settingsFields(ui, config, key, onEdit = () => {}) {
             if (active) remembered.set(currentMethod, active);
             currentMethod = value;
             updateFiles(files, remembered.get(value));
-            method.setError(""); onEdit();
+            method.setError(""); checkpoint.setError(""); onEdit();
         }
     });
     method.select.setAttribute("aria-describedby", method.select.getAttribute("aria-describedby") + " " + hint.id);
@@ -63,7 +70,7 @@ function settingsFields(ui, config, key, onEdit = () => {}) {
     const checkpoint = ui.select({
         label: "가중치 파일", options: [],
         hint: "배포 모델을 고르거나 PC의 .pt 파일을 여세요. 적용한 파일은 다음 실행에도 목록에 표시됩니다.",
-        onChange() { describe(currentMethod); onEdit(); }
+        onChange() { checkpoint.setError(""); describe(currentMethod); onEdit(); }
     });
     function updateFiles(nextFiles, value) {
         files = nextFiles;
@@ -76,9 +83,7 @@ function settingsFields(ui, config, key, onEdit = () => {}) {
         if (value && !options.some(o => o.value === value)) {
             options.unshift({ value, label: checkpointLabel(value) + " · 파일을 찾을 수 없습니다" });
         }
-        const preferred = pair
-            ? choices.find(name => name === FINAL_CU)
-            : choices[0];
+        const preferred = preferredCheckpoint(choices, pair);
         if (!preferred) options.unshift({ value: "", label: pair ? "R3 DS 계보의 가중치를 선택하세요" : "PC에서 파일을 선택하세요" });
         checkpoint.setOptions(options, value || preferred || "");
         describe(currentMethod);
@@ -120,12 +125,16 @@ function settingsFields(ui, config, key, onEdit = () => {}) {
         modelFields.hidden = value !== "ds_checkpoint" && !pair;
         slider.el.hidden = contrast.el.hidden = pair;
         profile.el.hidden = !value.startsWith("ds_");
-        hint.textContent = pair && checkpoint.get() === FINAL_CU
+        hint.textContent = pair && checkpoint.get() === DEFAULT_R3
+            ? (files.includes(DEFAULT_R3)
+                ? "분석 기본값은 R3 DS 384입니다. CUDA GPU에서 경계를 찾고 문턱 0.40으로 영역 쌍을 병합합니다."
+                : "R3 DS 기본 파일이 없습니다. cu-ds-model/checkpoints/r3-ds384.pt를 복원하거나 다른 가중치 또는 Canny를 선택하세요.")
+            : pair && checkpoint.get() === FINAL_CU
             ? (files.includes(FINAL_CU)
                 ? "최종 모델 파일은 " + FINAL_CU + "입니다. 적용할 때 SHA-256을 확인합니다. 영상 특성에 따라 현미경 경계 모델이나 인접 화소 모델을 사용합니다."
                 : "선택한 0.4.33 최종 모델이 없습니다. 배포 폴더를 확인하거나 가중치를 다시 선택하세요.")
             : pair && !checkpoint.get()
-                ? "0.4.33 최종 모델이 없습니다. 배포 폴더를 확인하거나 사용할 모델을 직접 선택하세요."
+                ? "R3 DS 기본 파일을 찾을 수 없습니다. 사용할 가중치 또는 다른 분석 방법을 선택하세요."
             : value === "ds_unet_initial"
             ? "학습 이력이 없는 모델로 실행합니다. 고정 시드로 초기화하며 결정립 경계 정확도는 검증되지 않았습니다. 로컬 PyTorch 환경이 필요합니다."
             : value === "ds_unet_adapted"
@@ -175,6 +184,17 @@ export function analysisPlan(ctx, onEdit) {
     }
     return {
         el, changes,
+        validate(config) {
+            for (const { fields } of rows.values()) {
+                const draft = fields.values();
+                if (draft.method === "r3_ds_pair" && !draft.file &&
+                    (!draft.checkpoint || !config.checkpoint_files?.includes(draft.checkpoint))) {
+                    fields.showError("사용할 가중치 파일을 확인하거나 다른 경계 검출 방법을 선택하세요.");
+                    return false;
+                }
+            }
+            return true;
+        },
         setBusy(busy) { list.inert = busy; },
         showError(key, message) { rows.get(key)?.fields.showError(message); },
         update(config) {

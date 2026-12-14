@@ -230,6 +230,7 @@ fn roi_settings_file_changes_only_the_roi_and_bad_files_are_refused() {
             assert_eq!(srv.post("/api/restore", &body).status, 200);
         }
     }
+    srv.select_canny();
     assert_eq!(srv.post("/api/stage", r#"{"to":"results"}"#).status, 200);
     srv.wait_idle();
     let data = srv.get("/api/report/data?max=0").json();

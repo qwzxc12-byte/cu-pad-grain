@@ -170,6 +170,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 }
 .app-status-job { display: flex; align-items: center; gap: 10px; min-width: 280px; flex: 0 1 460px; color: var(--ink); font-weight: 700; }
 .app-status-job .ui-progress { flex: 1 1 auto; }
+.app-status-job .ui-progress-text { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .app-status-job-label { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .app-status-note { margin: 0; flex: 1 1 360px; }
 .app-status-conn { margin: 0; }

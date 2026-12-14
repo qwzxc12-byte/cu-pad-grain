@@ -12,6 +12,8 @@ use pg_session::{EdgeMethod, SessionError, SessionResult};
 use pg_session::session::{BoundaryCheckpoint, CheckpointDetector};
 
 const WORKER: &str = include_str!("../../../tools/grain_nn.py");
+const R3_FILE: &str = "r3-ds384.pt";
+const R3_SHA: &str = "8fd592b7127aec6eb057455bf4aad46b26ccfa147d7171175f87704993e8db9f";
 const FINAL_FILE: &str = "cu-grain-0.4.33-final.pt";
 const FINAL_SHA: &str = include_str!("../../../models/cu-0.4.33/final.sha256");
 mod diagnostics;
@@ -263,6 +265,16 @@ fn write_pair_modules(dir: &Path) -> SessionResult<PathBuf> {
     Ok(package.join("detect.py"))
 }
 
+#[test]
+fn default_r3_is_the_checkpoint_used_for_pair_calibration() {
+    let model = Value::parse(include_str!("../../../tools/r3_pair/pair-lr-ds-fold0.json")).unwrap();
+    assert_eq!(
+        model.get("cnn").unwrap().get("phase6_checkpoint_sha256").and_then(Value::as_str),
+        Some(R3_SHA)
+    );
+    assert_eq!(model.get("pair_threshold").and_then(Value::as_f64), Some(0.4));
+}
+
 fn verify_pair_checkpoint(dir: &Path) -> SessionResult<()> {
     let flag = fs::read(dir.join("pair_compatible.txt")).map_err(io_error)?;
     if flag != b"1" {
@@ -421,6 +433,11 @@ impl CheckpointCopy {
         if !meta.is_file() || meta.len() == 0 {
             return Err(SessionError::bad_request("내용이 있는 전체 가중치 파일(.pt)을 선택하세요."));
         }
+        // 기준 파일은 해시와 함께 크기도 고정돼 있다. 잘못된 대용량 파일을 읽기 전에 거른다.
+        let r3 = source.file_name().is_some_and(|name| name.eq_ignore_ascii_case(R3_FILE));
+        if r3 && meta.len() != 260_604_323 {
+            return Err(SessionError::bad_request("R3 DS 기본 모델의 크기가 다릅니다. 배포본의 r3-ds384.pt를 복원하세요."));
+        }
         let work = Scratch::new()?;
         let mut output = File::create(work.dir.join("model.pt")).map_err(io_error)?;
         if std::io::copy(&mut input, &mut output).map_err(io_error)? != meta.len() {
@@ -428,14 +445,17 @@ impl CheckpointCopy {
         }
         drop(output);
         let copy = Self::open(work)?;
-        if source.file_name().is_some_and(|name| name.eq_ignore_ascii_case(FINAL_FILE)) {
-            let expected = FINAL_SHA.trim();
-            let actual = pg_input::sha256_hex(&fs::read(copy.path()).map_err(io_error)?);
-            if actual != expected {
-                return Err(SessionError::bad_request(
-                    "0.4.33 최종 모델의 SHA-256이 다릅니다. 배포본의 cu-0.4.33 폴더에서 원본을 복원하세요."
-                ));
-            }
+        let expected = if r3 {
+            Some((R3_SHA, "R3 DS 기본 모델의 SHA-256이 다릅니다. 배포본의 r3-ds384.pt를 복원하세요."))
+        } else if source.file_name().is_some_and(|name| name.eq_ignore_ascii_case(FINAL_FILE)) {
+            Some((FINAL_SHA.trim(), "0.4.33 최종 모델의 SHA-256이 다릅니다. 배포본의 cu-0.4.33 폴더에서 원본을 복원하세요."))
+        } else {
+            None
+        };
+        if let Some((sha256, message)) = expected
+            && pg_input::sha256_hex(&fs::read(copy.path()).map_err(io_error)?) != sha256
+        {
+            return Err(SessionError::bad_request(message));
         }
         Ok(copy)
     }
@@ -559,6 +579,31 @@ pub struct GpuTraining {
 }
 
 impl GpuTraining {
+    /// 입력·학습 창을 열 때는 추론용 사본을 만들지 않는다. 첫 분석에서 원본의 전용 사본을 검증하고
+    /// 두 CASE가 이를 공유한다. 실패는 저장하지 않아 파일을 복원한 뒤 다시 시도할 수 있다.
+    pub(super) fn configure_analysis(self: &Arc<Self>, session: &mut pg_session::Session) {
+        session.set_checkpoint_choices(checkpoint_files());
+        let training = Arc::clone(self);
+        let snapshot = Mutex::new(None::<Arc<CheckpointCopy>>);
+        session.set_initial_pair_model(R3_FILE, R3_SHA, Arc::new(move |raw, contrast, roi| {
+            let copy = {
+                let mut slot = snapshot.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(copy) = slot.as_ref() {
+                    Arc::clone(copy)
+                } else {
+                    let source = catalog_path(R3_FILE).map_err(|_| {
+                        "R3 DS 기본 모델이 없습니다. cu-ds-model/checkpoints/r3-ds384.pt를 복원하거나 다른 분석 방법을 선택하세요.".to_owned()
+                    })?;
+                    let copy = Arc::new(CheckpointCopy::copy_from(&source).map_err(|e| e.message)?);
+                    *slot = Some(Arc::clone(&copy));
+                    copy
+                }
+            };
+            training.pair_regions((raw.w, raw.h), &raw.data, &contrast.data, &roi.data, &copy.path())
+                .map_err(|e| e.message)
+        }));
+    }
+
     fn job_slot(&self) -> MutexGuard<'_, Option<Job>> {
         self.job.lock().unwrap_or_else(|e| e.into_inner())
     }

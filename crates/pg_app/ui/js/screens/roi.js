@@ -602,6 +602,7 @@ async function startAnalysis() {
         ui.toast.info((n.reasons || []).join(" ") || "아직 분석을 시작할 수 없습니다.");
         return;
     }
+    if (!state.plan.validate(v.edge_sensitivity)) return;
     const changes = state.plan.changes(v.edge_sensitivity);
     if ((n.action !== "results" || changes.length) && sm.to_check > 0) {
         const pick = await ui.dialog.open({

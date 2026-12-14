@@ -206,7 +206,7 @@ impl App {
         version: &str,
     ) -> App {
         let training = Arc::new(crate::gpu_training::GpuTraining::default());
-        handle.lock().set_checkpoint_choices(crate::gpu_training::checkpoint_files());
+        training.configure_analysis(&mut handle.lock());
         let inference = Arc::clone(&training);
         handle.lock().set_ds_detector(Arc::new(move |method, image, roi, cutoff| {
             inference.boundaries(method, (image.w, image.h), &image.data, &roi.data, cutoff)
@@ -610,7 +610,10 @@ impl App {
         {
             let mut s = self.handle.lock();
             match path.as_str() {
-                "/api/images/clear" => s.clear_images()?,
+                "/api/images/clear" => {
+                    s.clear_images()?;
+                    self.training.configure_analysis(&mut s);
+                }
                 "/api/settings/edge-sensitivity" | "/api/settings/edge-sensitivity/file" => {
                     let case = Case::from_id(&req_str(&v, "case")?)
                         .ok_or_else(|| bad("'case'는 case1 또는 case2여야 합니다."))?;

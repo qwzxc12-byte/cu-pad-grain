@@ -186,6 +186,26 @@ impl Session {
         }
     }
 
+    /// 앱의 새 분석에만 초기 모델을 지정한다. 사용자가 정한 CASE별 선택은 유지한다.
+    pub fn set_initial_pair_model(
+        &mut self,
+        name: &str,
+        sha256: &str,
+        detector: Arc<pg_pipeline::pipeline::PairSegmenter>,
+    ) {
+        for case in [Case::Case1, Case::Case2] {
+            if self.edge_methods.contains_key(&case) {
+                continue;
+            }
+            self.edge_methods.insert(case, pg_pipeline::EdgeMethod::R3DsPair);
+            self.checkpoints.insert(case, BoundaryCheckpoint {
+                name: name.to_owned(),
+                sha256: sha256.to_owned(),
+                detector: CheckpointDetector::Pair(Arc::clone(&detector)),
+            });
+        }
+    }
+
     pub fn set_checkpoint_choices(&mut self, names: Vec<String>) {
         self.checkpoint_choices = names;
     }

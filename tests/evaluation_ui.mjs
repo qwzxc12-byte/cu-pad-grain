@@ -2,7 +2,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { baselineKey, sampleSummary } from "../crates/pg_app/ui/js/evaluation.js";
-import { checkpointChoices, checkpointLabel, FINAL_CU } from "../crates/pg_app/ui/js/screens/shared/edge-sensitivity.js";
+import { checkpointChoices, checkpointLabel, DEFAULT_R3, FINAL_CU, preferredCheckpoint } from "../crates/pg_app/ui/js/screens/shared/edge-sensitivity.js";
 
 test("분석과 최종 평가의 가중치 후보는 같은 규칙을 쓰고 입력 목록은 유지한다", () => {
     const local = "local/" + "a".repeat(64) + "--paper-unet.pt";
@@ -13,6 +13,15 @@ test("분석과 최종 평가의 가중치 후보는 같은 규칙을 쓰고 입
     assert.deepEqual(checkpointChoices(old, true), []);
     assert.deepEqual(checkpointChoices([FINAL_CU], false), []);
     assert.equal(checkpointLabel(local), "paper-unet.pt · aaaaaaaa");
+});
+
+test("영역 쌍을 처음 선택하면 R3 DS를 쓰고 누락 시 대체 파일을 임의로 정하지 않는다", () => {
+    const alternatives = [FINAL_CU, "local/selected.pt"];
+    assert.equal(DEFAULT_R3, "r3-ds384.pt");
+    assert.equal(preferredCheckpoint([...alternatives, DEFAULT_R3], true), DEFAULT_R3);
+    assert.equal(preferredCheckpoint(alternatives, true), "");
+    assert.equal(preferredCheckpoint([], true), "");
+    assert.equal(preferredCheckpoint(["local/selected.pt", DEFAULT_R3], false), "local/selected.pt");
 });
 
 const files = ["r3-ds384.pt","r3-convnext384.pt","local/selected.pt"];

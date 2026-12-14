@@ -23,6 +23,46 @@ fn synth(seed: u64, grain: f64, case2: bool, bonded: bool, meta: MetaMode) -> Sy
     .unwrap()
 }
 
+#[test]
+fn r3_is_the_initial_choice_for_both_cases_and_clear_resets_user_overrides() {
+    let srv = TestServer::start();
+    let a = synth(1, 300.0, false, true, MetaMode::Full);
+    let b = synth(2, 300.0, true, false, MetaMode::Full);
+    let upload = || {
+        ok(&srv.upload(&a.bytes, "a.tif", "A/a.tif"));
+        ok(&srv.upload(&b.bytes, "b.tif", "B/b.tif"));
+        ok(&srv.post("/api/stage", r#"{"to":"roi"}"#));
+        srv.wait_idle()
+    };
+    let check = |view: &Value, override_first: bool| {
+        let plan = view.get("edge_sensitivity").unwrap();
+        let methods = plan.get("methods").unwrap();
+        let files = plan.get("checkpoints").unwrap();
+        assert_eq!(s(methods, "case2"), "r3_ds_pair");
+        assert_eq!(s(files, "case2"), "r3-ds384.pt");
+        if override_first {
+            assert_eq!(s(methods, "case1"), "canny");
+            assert!(files.get("case1").is_none());
+        } else {
+            assert_eq!(s(methods, "case1"), "r3_ds_pair");
+            assert_eq!(s(files, "case1"), "r3-ds384.pt");
+        }
+    };
+    check(&upload(), false);
+    ok(&srv.post(
+        "/api/settings/edge-sensitivity",
+        r#"{"case":"case1","value":40,"method":"canny"}"#,
+    ));
+    check(&srv.wait_idle(), true);
+    ok(&srv.post("/api/stage", r#"{"to":"collect"}"#));
+    ok(&srv.post("/api/stage", r#"{"to":"roi"}"#));
+    check(&srv.wait_idle(), true);
+    ok(&srv.post("/api/stage", r#"{"to":"collect"}"#));
+    ok(&srv.post("/api/images/clear", "{}"));
+    check(&upload(), false);
+    srv.close();
+}
+
 fn images(v: &Value) -> Vec<Value> {
     v.get("images").and_then(Value::as_array).unwrap().to_vec()
 }
@@ -216,6 +256,7 @@ fn run_once(
         .collect::<Vec<_>>()
         .join("\n");
     settle(&srv);
+    srv.select_canny();
     ok(&srv.post("/api/stage", r#"{"to":"results"}"#));
     srv.wait_idle();
     let data = ok(&srv.get("/api/report/data?max=0"));

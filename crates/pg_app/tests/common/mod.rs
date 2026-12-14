@@ -173,6 +173,19 @@ impl TestServer {
         )
     }
 
+    /// 모델이 필요 없는 HTTP 회귀 시험은 명시적으로 Canny를 선택한다.
+    pub fn select_canny(&self) {
+        let v = self.get("/api/view").json();
+        let plan = v.get("edge_sensitivity").unwrap();
+        for case in ["case1", "case2"] {
+            if plan.get("cases").unwrap().get(case).is_some() {
+                let body = format!(r#"{{"case":"{case}","value":40,"method":"canny"}}"#);
+                let response = self.post("/api/settings/edge-sensitivity", &body);
+                assert_eq!(response.status, 200, "{}", response.text());
+            }
+        }
+    }
+
     /// 분석이 끝날 때까지 세션 보기를 다시 읽는다.
     pub fn wait_idle(&self) -> Value {
         let deadline = Instant::now() + Duration::from_secs(300);

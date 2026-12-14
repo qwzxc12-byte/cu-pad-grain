@@ -351,6 +351,7 @@ fn whole_flow_over_http() {
     assert_eq!(r.status, 409);
     settle(&srv);
     // 3 결과.
+    srv.select_canny();
     ok(&srv.post("/api/stage", r#"{"to":"results"}"#));
     let v = srv.wait_idle();
     assert_eq!(s(&v, "stage"), "results");
@@ -429,6 +430,7 @@ fn whole_flow_over_http() {
     assert!(cd.contains("attachment"), "{cd}");
     let html = r.text();
     assert!(html.contains("시험 보고서"));
+    assert!(html.contains("Canny 민감도 40"));
     for gone in ["가림 기록", "수동 비교", "확정 후 변경", "합격 설정"] {
         assert!(!html.contains(gone), "보고서에 '{gone}'이 남아 있습니다");
     }
