@@ -178,7 +178,7 @@ impl GpuTraining {
             .arg("--after").arg(after.path()).arg(format!("--after-name={after_name}"))
             .arg("--mode").arg(if input.pair { "pair" } else { "s5" })
             .arg("--history").arg(history).arg("--output").arg(dir.join("report"))
-            .args(["--report-zip", "--watch-parent"]).current_dir(&work.dir)
+            .args(["--device", "cuda", "--report-zip", "--watch-parent"]).current_dir(&work.dir)
             .stdin(Stdio::piped()).stderr(Stdio::from(log.try_clone().map_err(io_error)?)).stdout(log);
         #[cfg(windows)] {
             use std::os::windows::process::CommandExt;

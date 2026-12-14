@@ -100,7 +100,8 @@ function paint(v) {
     S.plan.update(v.edge_sensitivity);
     updateStartButton(v);
     paintSummary(v);
-    paintGrid(v, inRoi);
+    // 분석 시작 직후에는 곧 폐기할 주소로 썸네일을 다시 읽지 않는다.
+    if (!(S.starting && v.stage === "results")) paintGrid(v, inRoi);
     if (S.editRef) {
         paintEditSide(v);
         const im = images(v).find((x) => x.ref === S.editRef);
@@ -155,12 +156,12 @@ function card(im, interactive) {
     fig.style.aspectRatio = W + " / " + H;
     const base = h("img", { class: "roi-thumb-img", alt: "" });
     fig.appendChild(base);
-    S.cache.get("t:" + im.ref, im.ref, "thumb").then((u) => { if (u) base.src = u; });
+    S.cache.get("t:" + im.ref, im.ref, "thumb").then((u) => { if (u && base.isConnected) base.src = u; });
     const sh = im.shape || {};
     if (sh.voids && VOID_SHOWN.has(sh.voids.state) && im.included !== false) {
         const vi = h("img", { class: "roi-thumb-voids", alt: "" });
         fig.appendChild(vi);
-        S.cache.get("v:" + im.ref + ":" + sh.voids.state + ":" + (sh.voids.count || 0), im.ref, "voids", 256).then((u) => { if (u) vi.src = u; });
+        S.cache.get("v:" + im.ref + ":" + sh.voids.state + ":" + (sh.voids.count || 0), im.ref, "voids", 256).then((u) => { if (u && vi.isConnected) vi.src = u; });
     }
     fig.appendChild(overlaySvg(im, W, H));
 

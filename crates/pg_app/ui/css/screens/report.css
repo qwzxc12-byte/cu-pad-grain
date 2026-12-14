@@ -6,3 +6,6 @@
 .screen-report .rep-kinds { margin: 0; padding-left: 18px; color: var(--ink-soft); font-size: var(--fs-small); }
 .screen-report .rep-status { margin: 0; font-weight: 600; color: var(--ok-ink); }
 .screen-report .rep-status:empty { display: none; }
+.screen-report .rep-status.is-error { color: var(--err-ink); }
+.screen-report .rep-status { overflow-wrap: anywhere; }
+.screen-report .rep-actions .ui-btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }

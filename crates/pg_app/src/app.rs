@@ -420,8 +420,16 @@ impl App {
     }
 
     /// 보고서 HTML 한 파일이나 Excel 파일(분석을 마친 뒤에만).
-    fn report_file(&self, html: bool, tz: Option<i32>) -> SessionResult<Response> {
-        let input = self.report_input(pg_report::figure::MAX_SIDE as usize, tz)?;
+    fn report_file(&self, req: &Request) -> SessionResult<Response> {
+        let html = req.path == "/api/report.html";
+        let expected = header_text(req, "X-Report-Title")?;
+        let input = self.report_input(pg_report::figure::MAX_SIDE as usize, tz_of(req))?;
+        // 다른 창에서 제목을 바꿨을 수 있으므로 파일에 실제로 쓸 자료와 비교한다.
+        if req.header("X-Report-Title").is_some() && input.header.title != expected {
+            return Err(SessionError::not_ready(
+                "보고서 제목이 바뀌었습니다. 제목을 확인하고 다시 저장하세요.",
+            ));
+        }
         let (html_name, xlsx_name) = pg_report::suggested_file_names(&input);
         let report_err = |e: pg_report::ReportError| SessionError::internal(e.to_string());
         let (mime, bytes, name) = if html {
@@ -533,9 +541,7 @@ impl App {
                     .min(4096);
                 s().report_input_tz(max, tz_of(req)).map(ok_json)
             }
-            "/api/report.html" | "/api/report.xlsx" => {
-                self.report_file(req.path == "/api/report.html", tz_of(req))
-            }
+            "/api/report.html" | "/api/report.xlsx" => self.report_file(req),
             _ => Err(SessionError::not_found("그런 API 주소가 없습니다.")),
         }
     }

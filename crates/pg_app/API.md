@@ -60,7 +60,7 @@ pg_httpd가 거절한 요청(토큰·Host·Origin)은 403 `{"error": "문장"}`�
 | `/api/view` | 지금 단계의 세션 보기(4절) |
 | `/api/results` | 결과 표(5절). `results` 단계에서만 |
 | `/api/image?ref=&kind=&max=&format=` | 그림. `kind`: `base`(분석용 영상), `thumb`(긴 변 256 이하), `boundaries`(grain 경계 투명 PNG, 분석 뒤), `voids`(void 투명 PNG: 의심 주황·확정 빨강, void를 찾은 뒤). `max` 긴 변(16~8192, 기본 1600), `format` `png`(기본)·`jpeg`. 머리말 `X-Image-Scale`(원본 몇 화소가 그림 1화소), `X-Image-Width`, `X-Image-Height` |
-| `/api/report.html?tz=` / `/api/report.xlsx?tz=` | 보고서 파일(`Content-Disposition: attachment`, `X-File-Name`). `results` 단계에서 분석이 끝난 뒤. `tz`는 UTC보다 앞선 분(한국 540) |
+| `/api/report.html?tz=` / `/api/report.xlsx?tz=` | 보고서 파일(`Content-Disposition: attachment`, `X-File-Name`). `results` 단계에서 분석이 끝난 뒤. `tz`는 UTC보다 앞선 분(한국 540). 선택 머리말 `X-Report-Title`에 화면에서 확인한 제목을 `encodeURIComponent`로 보내면 실제 파일 제목이 다를 때 409로 중단 |
 | `/api/report/data?max=&tz=` | 보고서 자료 JSON(pg_report `ReportInput`, 개발·시험용) |
 
 분석이 완료된 이미지의 `/api/image`는 `kind=contrast`(대비 보정), `edges`(Canny 후보),

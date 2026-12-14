@@ -969,10 +969,7 @@ impl Session {
         if px > 0 {
             out.push(format!("픽셀 크기를 넣어 주세요({px}장)."));
         }
-        let case = included
-            .iter()
-            .filter(|e| !e.needs_pixel() && e.case().is_none())
-            .count();
+        let case = included.iter().filter(|e| e.case().is_none()).count();
         if case > 0 {
             out.push(format!("시편을 골라 주세요({case}장)."));
         }

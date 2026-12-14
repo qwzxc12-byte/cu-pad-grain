@@ -460,6 +460,16 @@ impl CheckpointCopy {
     }
 }
 
+// 연구에서 고정한 추론 모듈은 그대로 두고, 같은 Python 프로세스에서 먼저 CUDA를 검증한다.
+// 단순 ZIP 처리와 가중치 형식 검사는 신경망을 실행하지 않으므로 대상에서 뺀다.
+fn run_inference(python: PathBuf, script: &Path, args: &[&Path], work: &Path) -> SessionResult<()> {
+    let launcher = work.join("grain_diagnostics.py");
+    fs::write(&launcher, diagnostics::CHECKER).map_err(io_error)?;
+    let mut argv = vec![Path::new("--inference"), script];
+    argv.extend_from_slice(args);
+    run_local(python, &launcher, &argv, work)
+}
+
 fn run_local(python: PathBuf, script: &Path, args: &[&Path], work: &Path) -> SessionResult<()> {
     let mut command = Command::new(python);
     command.args(["-E","-P","-X","utf8","-u"]).arg(script).args(args).current_dir(work).stdin(Stdio::null());
@@ -642,7 +652,7 @@ impl GpuTraining {
         write_pgm(&work.dir.join("image.pgm"), width, height, raw)?;
         write_pgm(&work.dir.join("contrast.pgm"), width, height, contrast)?;
         fs::write(work.dir.join("roi.raw"), roi).map_err(io_error)?;
-        run_local(python_path(&app_dir()?)?, &worker, &[
+        run_inference(python_path(&app_dir()?)?, &worker, &[
             Path::new("--work"), &work.dir, Path::new("--checkpoint"), model,
             Path::new("--pair-threshold"), Path::new("0.4"),
         ], &work.dir)?;
@@ -668,7 +678,7 @@ impl GpuTraining {
         if let Some((base, head)) = &runtime.weights {
             args.extend([Path::new("--base"), base.as_path(), Path::new("--head"), head.as_path()]);
         }
-        run_local(runtime.python, &work.dir.join("grain_annotation.py"), &args, &work.dir)?;
+        run_inference(runtime.python, &work.dir.join("grain_annotation.py"), &args, &work.dir)?;
         let output = File::open(work.dir.join("edges.raw")).map_err(io_error)?;
         let mut bytes = Vec::with_capacity(contrast.len());
         output.take(contrast.len() as u64 + 1).read_to_end(&mut bytes).map_err(io_error)?;
@@ -690,7 +700,7 @@ impl GpuTraining {
         fs::write(work.dir.join("roi.pgm"),roi).map_err(io_error)?;
         fs::write(work.dir.join("sample.json"),Obj::new().put("px_w_nm",w_nm).put("px_h_nm",h_nm).build().to_json()).map_err(io_error)?;
         write_modules(&work.dir)?;
-        run_local(python,&work.dir.join("grain_annotation.py"),&[Path::new("--work"),&work.dir,Path::new("--runner"),&runner,
+        run_inference(python,&work.dir.join("grain_annotation.py"),&[Path::new("--work"),&work.dir,Path::new("--runner"),&runner,
             Path::new("--base"),&base,Path::new("--head"),&head],&work.dir)?;
         let labels = fs::read(work.dir.join("proposal/labels.u32")).map_err(io_error)?;
         if labels.len()!=job.labels.len() { return Err(SessionError::internal("CNN 초안의 크기가 다릅니다.")); }

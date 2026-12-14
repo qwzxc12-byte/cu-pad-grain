@@ -15,7 +15,7 @@ export function slidingPill(track, target) {
     const el = h("span", { class: "ui-pill", "aria-hidden": "true", hidden: true });
     track.prepend(el);
     let placed = false;
-    function sync() {
+    function sync(animate = true) {
         const t = target();
         const w = t ? t.offsetWidth : 0;
         if (!t || !w) {
@@ -23,21 +23,22 @@ export function slidingPill(track, target) {
             placed = false;
             return;
         }
-        // 처음 자리 잡을 때는 움직이지 않는다(왼쪽 끝에서 날아오지 않게).
-        if (!placed) el.classList.add("is-still");
+        // 처음 표시하거나 폭이 줄었을 때 이전 위치가 화면 밖으로 튀어나오지 않게 한다.
+        const instant = !placed || !animate;
+        if (instant) el.classList.add("is-still");
         el.hidden = false;
         const a = track.getBoundingClientRect();
         const b = t.getBoundingClientRect();
         el.style.transform = "translate(" + (b.left - a.left) + "px, " + (b.top - a.top) + "px)";
         el.style.width = w + "px";
         el.style.height = t.offsetHeight + "px";
-        if (!placed) {
+        if (instant) {
             placed = true;
             void el.offsetWidth;
             el.classList.remove("is-still");
         }
     }
     // 창 크기·글꼴·보임 여부가 바뀌면 자리를 다시 잡는다(화면에 붙기 전에는 크기가 0이다).
-    if (typeof ResizeObserver === "function") new ResizeObserver(() => sync()).observe(track);
+    if (typeof ResizeObserver === "function") new ResizeObserver(() => sync(false)).observe(track);
     return { el, sync };
 }

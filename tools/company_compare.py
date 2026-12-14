@@ -238,6 +238,13 @@ def predict(args, row, name, model, cutoff, raw, roi, *, trace=None):
     return read_labels(work / name / "labels.u32", roi.shape)
 
 
+def evaluation_device(requested):
+    # 이전 명령의 auto는 그대로 받아들이되 CUDA가 없을 때 계산을 시작하지 않는다.
+    if requested not in ("cuda", "auto") or not torch.cuda.is_available():
+        raise ValueError("최종 평가에는 CUDA GPU가 필요합니다. AI 환경 진단을 확인하세요.")
+    return "cuda"
+
+
 def evaluate(args, scratch):
     print("자료 분할과 검수 이력을 확인하고 있습니다.", flush=True)
     dataset = args.dataset.resolve(strict=True)
@@ -248,9 +255,7 @@ def evaluate(args, scratch):
     test = [row for row in rows if row["split"] == "test"]
     if not test:
         raise ValueError("최종 평가용(test) 영상이 없습니다.")
-    device = ("cuda" if torch.cuda.is_available() else "cpu") if args.device == "auto" else args.device
-    if device == "cuda" and not torch.cuda.is_available():
-        raise ValueError("CUDA GPU를 확인하거나 자동 장치를 선택하세요.")
+    device = evaluation_device(args.device)
     keys, fingerprint = test_fingerprints(test)
     report = {
         "format": "cu-grain-comparison/v2", "version": VERSION, "source": source, "test_sha256": fingerprint,
@@ -313,7 +318,7 @@ def main():
     runner = f"cu-grain-preprocess-{VERSION}.exe"
     parser.add_argument("--runner", type=Path, default=(root / runner if (root / runner).is_file() else root / "dist" / runner))
     parser.add_argument("--mode", choices=("pair", "s5"), default="pair")
-    parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
+    parser.add_argument("--device", choices=("cuda", "auto"), default="cuda")
     parser.add_argument("--before-name", help=argparse.SUPPRESS)
     parser.add_argument("--after-name", help=argparse.SUPPRESS)
     parser.add_argument("--history", type=Path, help=argparse.SUPPRESS)

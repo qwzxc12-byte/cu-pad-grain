@@ -50,6 +50,41 @@ fn folder_less_images_go_to_the_default_condition_and_case_follows_metadata() {
 }
 
 #[test]
+fn pixel_size_and_unknown_case_are_independent_questions() {
+    use crate::example::MetaMode;
+
+    let mut s = session();
+    for (seed, meta, name) in [
+        (17, MetaMode::NoTilt, "기울기 없음.tif"),
+        (18, MetaMode::None, "장비 정보 없음.tif"),
+    ] {
+        let image = synthetic_tiff(&SynthTiffSpec {
+            seed,
+            meta,
+            width: 384,
+            total_height: 300,
+            ..SynthTiffSpec::default()
+        })
+        .unwrap();
+        s.upload(&image.bytes, name, "").unwrap();
+    }
+    assert_eq!(
+        s.roi_blockers(),
+        ["픽셀 크기를 넣어 주세요(1장).", "시편을 골라 주세요(2장)."]
+    );
+    assert_eq!(s.set_pixel_size(Some(8.0)).unwrap(), 1);
+    assert_eq!(s.roi_blockers(), ["시편을 골라 주세요(2장)."]);
+    assert!(s.start_roi().is_err());
+    s.set_missing_case(None, Some(pg_input::Case::Case1)).unwrap();
+    assert!(s.roi_blockers().is_empty());
+    for entry in s.images.values() {
+        let (x, y) = entry.px().unwrap();
+        assert_eq!(x, y);
+        assert_eq!(x, entry.decision.scale.base_nm.unwrap());
+    }
+}
+
+#[test]
 fn images_with_several_structures_are_excluded_automatically() {
     let mut s = session();
     let bytes = small(5, true, false);

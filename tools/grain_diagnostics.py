@@ -1,4 +1,4 @@
-"""Local environment check. Only the explicit CLI check runs inference on synthetic pixels."""
+"""로컬 환경 진단과 GPU 추론 시작점. 자동 진단은 영상을 읽지 않는다."""
 import argparse
 import hashlib
 import importlib
@@ -45,7 +45,22 @@ def check_weights(path, expected):
             raise ValueError(f"{path.name} SHA-256 불일치 · 배포 가중치를 복원하세요.")
 
 
-def smoke_test(runner, checkpoint, device):
+def run_inference(script, arguments):
+    """실행 파일에 내장된 두 모듈만 허용한다. CUDA가 없으면 모델을 열기 전에 중단한다."""
+    import runpy
+    import torch
+
+    base = Path(__file__).resolve().parent
+    target = Path(script).resolve()
+    if target not in (base / "grain_annotation.py", base / "r3_pair" / "detect.py"):
+        raise ValueError("내장된 추론 모듈을 확인하세요.")
+    check_cuda(torch)
+    sys.argv = [str(target), *arguments]
+    runpy.run_path(str(target), run_name="__main__")
+
+
+def smoke_test(runner, checkpoint):
+    device = "cuda"
     import numpy as np
     from PIL import Image
     from grain_annotation import boundary_scores, trained_model
@@ -126,11 +141,11 @@ def diagnose(runner, model_dir, full=False, *, final_sha256=None):
                     check_weights(final, final_sha256)
                     return f"{final.name} · SHA-256 {final_sha256[:12]} 일치"
                 usable = attempt("0.4.33 최종 학습 모델", verify_final)
-                if usable and full and runner.is_file():
-                    attempt("최종 모델 추론", lambda: smoke_test(runner, final, "cuda" if gpu else "cpu"))
+                if usable and full and gpu and runner.is_file():
+                    attempt("최종 모델 추론", lambda: smoke_test(runner, final))
             if full:
-                if ready and runner.is_file():
-                    attempt("R3 추론과 병합", lambda: smoke_test(runner, checkpoint, "cuda" if gpu else "cpu"))
+                if ready and gpu and runner.is_file():
+                    attempt("R3 추론과 병합", lambda: smoke_test(runner, checkpoint))
                 if gpu:
                     def legacy():
                         from grain_annotation import starting_model
@@ -146,6 +161,9 @@ def diagnose(runner, model_dir, full=False, *, final_sha256=None):
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+    if sys.argv[1:2] == ["--inference"]:
+        run_inference(sys.argv[2], sys.argv[3:])
+        sys.exit(0)
     parser = argparse.ArgumentParser()
     parser.add_argument("--runner", required=True, type=Path)
     parser.add_argument("--model-dir", required=True, type=Path)

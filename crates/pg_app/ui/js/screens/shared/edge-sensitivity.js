@@ -23,6 +23,14 @@ export function saveBoundaryPlan(api, draft) {
 
 export const FINAL_CU = "cu-grain-0.4.33-final.pt";
 
+// ROI 설정과 최종 평가에서 같은 규칙으로 가중치 후보를 표시한다.
+// PC에서 불러온 파일은 이름만으로 구조를 단정하지 않고, 적용 시 서버가 확인한다.
+const unavailableForPair = new Set(["r3-convnext384.pt", "add900-e17.pt", "label192-real109.pt", "paper-unet.pt"]);
+
+export function checkpointChoices(files, pair) {
+    return files.filter(name => pair ? !unavailableForPair.has(name) : name !== FINAL_CU);
+}
+
 export function checkpointLabel(id) {
     if (id === FINAL_CU) return "Cu grain 0.4.33 · 최종 학습 모델";
     if (id === "r3-ds384.pt") return "R3 DS 384 · 배포 기준";
@@ -60,13 +68,11 @@ function settingsFields(ui, config, key, onEdit = () => {}) {
     function updateFiles(nextFiles, value) {
         files = nextFiles;
         const pair = currentMethod === "r3_ds_pair";
-        const choices = pair
-            ? files.filter(name => !["r3-convnext384.pt", "add900-e17.pt", "label192-real109.pt", "paper-unet.pt"].includes(name))
-            : files.filter(name => name !== FINAL_CU);
+        const choices = checkpointChoices(files, pair);
         const options = choices.map(name => ({ value: name, label: checkpointLabel(name) }));
         const picked = pickedByMethod.get(currentMethod);
         if (picked) options.push({ value: pending, label: picked.name + " · 선택한 파일" });
-        // A refresh or a temporary change of method must not silently substitute another model.
+        // 새로 읽거나 검출 방법을 잠시 바꿔도 선택한 파일을 다른 모델로 대체하지 않는다.
         if (value && !options.some(o => o.value === value)) {
             options.unshift({ value, label: checkpointLabel(value) + " · 파일을 찾을 수 없습니다" });
         }

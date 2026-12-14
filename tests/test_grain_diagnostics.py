@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,6 +53,30 @@ class Diagnostics(unittest.TestCase):
 
         with self.assertRaisesRegex(RuntimeError, "CUDA"):
             diag.check_cuda(FakeTorch)
+
+    def test_missing_gpu_stops_before_opening_a_worker(self):
+        torch = SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: False))
+        with patch.dict(sys.modules, {"torch": torch}), patch("runpy.run_path") as run:
+            for name in ("r3_pair/detect.py", "grain_annotation.py"):
+                with self.assertRaisesRegex(RuntimeError, "CUDA"):
+                    diag.run_inference(ROOT / "tools" / name, [])
+            with self.assertRaisesRegex(ValueError, "내장"):
+                diag.run_inference(ROOT / "other.py", [])
+            run.assert_not_called()
+
+    def test_full_diagnostics_does_not_substitute_cpu(self):
+        torch = SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: False), __version__="test")
+        modules = dict.fromkeys(diag.PACKAGES, torch)
+        pair = SimpleNamespace(default_model=lambda: {
+            "cnn": {"phase6_checkpoint_sha256": "test"}, "pair_threshold": 0.4
+        })
+        fake = {"grain_annotation": SimpleNamespace(R3_DS_SHA256="test"), "r3_pair": pair}
+        with patch.dict(sys.modules, fake), patch.object(diag, "inspect_packages", return_value=modules), \
+                patch.object(diag, "check_weights"), patch.object(diag, "smoke_test") as predict:
+            report = diag.diagnose(Path(__file__), ROOT, full=True, final_sha256="test")
+        self.assertEqual(report["state"], "error")
+        self.assertEqual([c["name"] for c in report["checks"] if not c["ok"]], ["GPU 연산"])
+        predict.assert_not_called()
 
     @unittest.skipUnless(os.environ.get("CU_TEST_R3") == "1", "requires the local 0.4.32 release and GPU")
     def test_packaged_r3(self):

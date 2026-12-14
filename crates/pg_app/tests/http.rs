@@ -402,7 +402,28 @@ fn whole_flow_over_http() {
     let v = ok(&srv.get("/api/view"));
     assert_eq!(s(&v, "report_title"), "조건 A · 조건 B grain size 비교");
     ok(&srv.post("/api/report/title", r#"{"title":"시험 보고서"}"#));
-    let r = srv.get("/api/report.html?tz=540");
+    // 제목 확인과 내려받기 사이에 다른 창에서 제목을 바꾼 경우 잘못된 파일을 주지 않는다.
+    let host = srv.addr.to_string();
+    let report = |path: &str, title: &str| {
+        srv.raw(
+            "GET",
+            path,
+            &[
+                ("Host", &host),
+                ("X-Session-Token", &srv.token),
+                ("X-Report-Title", title),
+            ],
+            &[],
+        )
+    };
+    for path in ["/api/report.html", "/api/report.xlsx"] {
+        let wrong = report(path, "other");
+        assert_eq!(wrong.status, 409);
+        assert_eq!(error_code(&wrong), "not_ready");
+        assert!(wrong.header("Content-Disposition").is_none());
+        assert_eq!(report(path, "%ZZ").status, 400);
+    }
+    let r = report("/api/report.html?tz=540", &pg_httpd::percent_encode("시험 보고서"));
     assert_eq!(r.status, 200);
     let cd = r.header("Content-Disposition").unwrap();
     assert!(cd.contains("attachment"), "{cd}");

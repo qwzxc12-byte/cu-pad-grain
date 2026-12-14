@@ -414,7 +414,10 @@ impl ImageEntry {
 
     /// 픽셀 크기를 넣어야 하는지(장비 정보에 없고 아직 넣지 않음).
     pub fn needs_pixel(&self) -> bool {
-        self.px().is_none()
+        // CASE를 고르기 전에는 원래 크기를 알아도 보정된 세로 크기를 계산할 수 없다.
+        // 이때 세로 값이 없다는 이유로 이미 아는 픽셀 크기를 다시 묻지 않는다.
+        self.decision.needs.contains(&NeededInput::PixelSize)
+            || (self.case().is_some() && self.px().is_none())
     }
 
     /// 픽셀 크기를 사용자에게 받는 이미지인지(장비 정보에 없거나 이미 넣은 값을 씀).

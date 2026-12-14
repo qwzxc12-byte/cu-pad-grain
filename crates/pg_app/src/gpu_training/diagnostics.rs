@@ -2,7 +2,7 @@
 use super::*;
 use std::time::Instant;
 
-const CHECKER: &str = include_str!("../../../../tools/grain_diagnostics.py");
+pub(super) const CHECKER: &str = include_str!("../../../../tools/grain_diagnostics.py");
 
 fn state(name: &str) -> Value {
     Obj::new().put("state", name).build()

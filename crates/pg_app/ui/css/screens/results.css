@@ -1,4 +1,7 @@
 /* 3 결과 */
+/* CASE와 가중치 이름이 길어도 설정 단추와 보고서를 같은 화면 폭 안에 둔다. */
+.screen-results .ui-screen-actions { min-width: 0; max-width: 100%; }
+.screen-results .ui-screen-actions .ui-btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .screen-results .res-body { display: flex; flex-direction: column; gap: var(--space-4); }
 .screen-results .res-wait { display: flex; flex-direction: column; gap: var(--space-2); max-width: 560px; }
 .screen-results .res-wait-title { font-size: var(--fs-big); font-weight: 600; margin: 0; }

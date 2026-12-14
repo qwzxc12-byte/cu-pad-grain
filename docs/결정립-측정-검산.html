@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>경계 한 칸이 바꾸는 측정값 · Cu Grain</title>
+<style>
+*{box-sizing:border-box}
+:root{font:16px/1.65 "Malgun Gothic",system-ui,sans-serif;color:#182c35;background:#f6f7f5;--rule:#cbd6d4;--teal:#075d5b;--red:#9c3b20}
+body{margin:0}main{max-width:1100px;margin:auto;padding:36px clamp(16px,4vw,54px) 52px;word-break:keep-all;overflow-wrap:anywhere}
+header{border-top:4px solid var(--teal);padding-top:14px}small,.by{color:#49626b;font-size:.86rem}.by{display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;font-weight:700}
+h1{font-size:clamp(1.65rem,4.4vw,2.7rem);line-height:1.24;letter-spacing:-.055em;margin:20px 0 11px}p{margin:0 0 1em}
+.lede{max-width:42em;font-size:1.04rem;color:#344f59}h2{font-size:1.22rem;line-height:1.45;letter-spacing:-.025em;margin:0 0 10px}
+.toolbar{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px;align-items:end;margin:24px 0 14px}
+fieldset{border:0;padding:0;margin:0;min-width:0}legend,.scale{font-size:.86rem;font-weight:700;color:#36515c}legend{padding:0 0 5px}
+button,select{font:inherit;line-height:1.4;min-height:44px;border:1px solid #94a9a8;border-radius:7px;background:white;padding:9px 14px;color:inherit;cursor:pointer;max-width:100%}
+button{font-weight:700;font-size:.95rem}.toggle{display:flex;flex-wrap:wrap;gap:6px}button[aria-pressed=true]{border-color:var(--teal);background:var(--teal);color:white}
+select{display:block;font-size:.95rem;margin-top:5px}button:focus-visible,select:focus-visible,summary:focus-visible,a:focus-visible{outline:3px solid #b65d15;outline-offset:3px}
+.grid{display:grid;grid-template-columns:1.04fr 1fr;gap:clamp(18px,4vw,42px);align-items:center;padding:clamp(14px,3vw,30px);border:1px solid var(--rule);background:white;border-radius:12px}
+figure{margin:0;min-width:0}svg{display:block;max-width:100%;width:100%;height:auto}figcaption{font-size:.89rem;color:#445d65;margin-top:12px}
+dl{margin:0}dl>div{display:flex;align-items:baseline;flex-wrap:wrap;justify-content:space-between;gap:6px 14px;padding:11px 0;border-bottom:1px solid #e2e8e7}
+dt{color:#3c5861;font-size:.94rem}dd{font-weight:700;font-size:1.22rem;margin:0;font-variant-numeric:tabular-nums}
+.primary{color:var(--teal)}.primary dd{font-size:clamp(1.45rem,3.4vw,1.97rem)}.comp{font-weight:700;font-size:.94rem;margin:13px 0 0;color:var(--teal)}
+.note{padding:20px 0 4px}details{border-block:1px solid var(--rule);padding:14px 0}summary{cursor:pointer;font-weight:700}details p{margin:.8em 0 0}
+a{color:#085f65;text-underline-offset:.22em}footer{margin-top:19px;color:#49626b;font-size:.9rem}
+@media(max-width:780px){main{padding-top:20px}.grid{grid-template-columns:1fr}figure{max-width:450px;margin:auto}dl>div{padding:7px 0}}
+@media print{body{background:white}main{padding:0}.grid{break-inside:avoid}button[aria-pressed=false]{display:none}button[aria-pressed=true]{color:#182c35}}
+</style>
+</head>
+<body>
+<main>
+<header><div class="by"><span>Cu Grain · 측정 검산</span><span>합성 번호 지도 · 8 × 6 px</span></div>
+<h1>경계 한 칸이 바꾸는 측정값</h1>
+<p class="lede">1번과 4번 결정립은 한 칸만 맞닿아 있습니다. 두 결정립을 합쳤을 때 평균 절편 길이, 결정립 수, 평균 등가원지름이 어떻게 달라지는지 살펴보세요.</p></header>
+<noscript>이 자료의 수치와 그림을 보려면 브라우저에서 자바스크립트를 켜세요.</noscript>
+<div class="toolbar"><fieldset><legend>결정립 구분</legend>
+<div class="toggle"><button id="original" type="button" aria-pressed="true">원래 경계</button>
+<button id="merge" type="button" aria-pressed="false">1번과 4번 합치기</button></div></fieldset>
+<label class="scale">화소 크기<select id="pitch"><option value="500">500 nm/px</option><option value="250">250 nm/px</option></select></label></div>
+<section class="grid" aria-label="번호 지도와 계산 결과">
+<figure><svg id="map" viewBox="0 0 400 300" role="img" aria-labelledby="mapTitle mapDesc"></svg>
+<figcaption id="caption"></figcaption></figure>
+<div aria-live="polite" aria-atomic="true">
+<h2 id="state"></h2>
+<dl>
+<div><dt>결정립 사이의 공유 변</dt><dd id="edges"></dd></div>
+<div><dt>전체 결정립 수</dt><dd id="count"></dd></div>
+<div><dt>가장 큰 결정립 면적</dt><dd id="area"></dd></div>
+<div class="primary"><dt>평균 절편 길이</dt><dd id="intercept"></dd></div>
+<div><dt>평균 ECD · 미절단 1개</dt><dd id="ecd"></dd></div>
+</dl>
+<p id="delta" class="comp"></p></div></section>
+<section class="note"><h2>전체 수는 줄었는데 평균 ECD는 왜 그대로일까요?</h2>
+<p>영상의 가장자리에 닿지 않은 결정립은 3번 하나입니다. 1번과 4번은 모두 테두리에서 잘려 ECD 분포에서 빠집니다. 두 영역을 합치면 시험선이 지나는 경계가 줄어 평균 절편 길이는 길어집니다. 같은 결과를 평가해도 지표마다 보이는 오류가 다릅니다.</p>
+<p><strong>현장에서는</strong> 같은 시험선에서 자동값과 수동값을 먼저 비교하고, 작은 결정립의 누락과 과분할은 결정립별 번호 지도로 따로 확인합니다.</p></section>
+<details><summary>계산 과정과 적용 범위</summary>
+<p>오른쪽과 아래쪽 이웃 사이에서 서로 다른 양의 번호가 맞닿은 변을 한 번씩 셉니다. 회색 사선 6칸은 Cu 영역 밖입니다. 합친 뒤 20칸 중 19칸이 남습니다. 이 비율은 공개 사진 평가에 쓰인 허용 거리 2 px 경계 F1과 정의가 다릅니다.</p>
+<p>각 행과 열에 시험선을 하나씩 긋습니다. 4 px보다 짧은 연속 구간은 제외하고, 영상 테두리에서 잘린 끝은 ½씩 뺍니다. 가로 절편 수는 경계 수 + 6 − 9/2이고 세로 절편 수는 10입니다. 두 방향의 평균 길이를 산술평균합니다.</p>
+<p id="formula"></p>
+<p>손으로 검산할 수 있도록 크게 설정한 예시입니다. 실제 현미경 배율이나 학습 모델의 성능을 나타내지 않습니다.</p>
+</details>
+<footer><a href="종합점검-2026-12-14.md">측정 목표와 종합점검 기록</a> · <a href="../crates/pg_measure/tests/measurement_fixture.rs">Rust 측정 시험</a> · <a href="../tests/cu_measurement_fixture.mjs">편집기 시험</a></footer>
+</main>
+<script>
+"use strict";
+const byId = id => document.getElementById(id);
+const cells = ["11112222","13312222","13312222","11114400","55554400","55554400"].map(row=>Array.from(row, Number));
+const colors = ["url(#out)","#afded8","#c1d3ed","#fae5a8","#ecc1a4","#d4ccea"];
+let merged=false;
+function draw(){
+ const nm=Number(byId("pitch").value);
+ const grid=cells.map(row=>row.map(n=>merged&&n===4?1:n));
+ const area=new Map();
+ const label=merged?"1번과 4번을 합친 경우":"원래 결정립을 구분한 경우";
+ let svg='<title id="mapTitle">'+label+'</title><desc id="mapDesc">행마다 여덟 칸인 여섯 행입니다. 4행 4열과 5열 사이를 붉은 선으로 표시합니다.</desc>'+
+ '<defs><pattern id="out" width="9" height="9" patternUnits="userSpaceOnUse"><rect width="9" height="9" fill="#f5f5f3"/><path d="M0 9L9 0" stroke="#bbc5c5"/></pattern></defs>';
+ let borders="", edges=0, h=0;
+ grid.forEach((row,y)=>row.forEach((n,x)=>{
+   const left=x*50,top=y*50;
+   svg+='<rect x="'+left+'" y="'+top+'" width="50" height="50" fill="'+colors[n]+'" stroke="white"/>';
+   if(n){
+     area.set(n,(area.get(n)||0)+1);
+     svg+='<text x="'+(left+25)+'" y="'+(top+32)+'" text-anchor="middle" fill="#143039" font-size="20" font-weight="600">'+n+'</text>';
+   }
+   for(const [next,d,horizontal] of [[row[x+1],"M"+(left+50)+" "+top+"v50",true],[grid[y+1]?.[x],"M"+left+" "+(top+50)+"h50",false]]){
+     if(next===undefined||n===next)continue;
+     borders+='<path d="'+d+'" stroke="#29444c" stroke-width="2.5"/>';
+     if(n&&next){edges++;if(horizontal)h++;}
+   }
+ }));
+ byId("map").innerHTML=svg+borders+'<path d="M200 150v50" stroke="#a02d19" stroke-width="6" '+(merged?'stroke-dasharray="6 4"':'')+'/>';
+ const horizontal=42*nm/(h+6-9/2), vertical=36*nm/10, mean=(horizontal+vertical)/2;
+ const ref=(42*nm/11.5+vertical)/2;
+ const values={state:label,edges:edges+"칸",count:area.size+"개",area:(Math.max(...area.values())*nm*nm/1e6).toLocaleString("ko-KR",{maximumFractionDigits:4})+" μm²",
+ intercept:mean.toLocaleString("ko-KR",{minimumFractionDigits:1,maximumFractionDigits:1})+" nm",
+ ecd:(Math.sqrt(4*area.get(3)/Math.PI)*nm).toLocaleString("ko-KR",{maximumFractionDigits:1})+" nm",
+ delta:merged?"원래보다 평균 절편 길이 +"+((mean/ref-1)*100).toFixed(1)+"% · 결정립 수 −20%":"붉은 실선을 지우면 두 영역이 연결됩니다.",
+ caption:merged?"붉은 점선은 사라진 경계의 위치입니다. 아래쪽의 4번 영역이 1번에 합쳐졌습니다.":"붉은 실선은 1번과 4번이 맞닿은 한 칸입니다. 연한 노란색 3번만 영상 테두리에서 떨어져 있습니다.",
+ formula:"가로 42 × "+nm+" ÷ "+(h+1.5)+" = "+horizontal.toFixed(1)+" nm, 세로 36 × "+nm+" ÷ 10 = "+vertical.toFixed(1)+" nm입니다. 평균 ECD는 3번의 면적을 A라 할 때 √(4A/π)입니다."};
+ for(const [key,value] of Object.entries(values))byId(key).textContent=value;
+ byId("original").setAttribute("aria-pressed",String(!merged));
+ byId("merge").setAttribute("aria-pressed",String(merged));
+}
+byId("merge").onclick=()=>{merged=true;draw()};
+byId("original").onclick=()=>{merged=false;draw()};
+byId("pitch").onchange=draw;
+draw();
+</script>
+</body>
+</html>

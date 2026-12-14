@@ -1,13 +1,12 @@
 import { errorText } from "./lib/api.js";
 import { framedBlob } from "./screens/results/grain-edits.js";
 import { readReviewedSamples, validateSamples } from "./screens/results/reviewed-sample.js";
-import { checkpointLabel, FINAL_CU } from "./screens/shared/edge-sensitivity.js";
+import { checkpointChoices, checkpointLabel, FINAL_CU } from "./screens/shared/edge-sensitivity.js";
 import { mountEvaluationReport } from "./evaluation-report.js";
 
 const el = id => document.getElementById(id);
 const sides = ["before","after"];
 const fields = {before:"기준",after:"후보"};
-const unavailableForPair = new Set(["r3-convnext384.pt","add900-e17.pt","label192-real109.pt","paper-unet.pt"]);
 const lastLine = log => (log || "").trim().split(/\r?\n/).pop().replace(/^(?:ValueError|RuntimeError):\s*/,"");
 
 export function sampleSummary(rows) {
@@ -56,7 +55,7 @@ export function mountEvaluation(api, context, onBusy) {
         const key = JSON.stringify([files,trained,pair]);
         if (key===listKey) return;
         listKey = key;
-        const catalog = files.filter(k=>pair ? !unavailableForPair.has(k) : k!==FINAL_CU);
+        const catalog = checkpointChoices(files, pair);
         for (const side of sides) {
             const box = el("eval-"+side);
             const choices = catalog.map(k=>new Option(checkpointLabel(k),"catalog:"+k));

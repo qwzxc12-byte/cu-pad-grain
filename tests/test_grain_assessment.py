@@ -184,15 +184,27 @@ class Assessment(unittest.TestCase):
         self.assertEqual(ga.trend(a, dict(a, boundary_f1_2px=.6)), "worse")
         self.assertEqual(ga.trend(a, a), "same")
 
+    def test_evaluation_requires_cuda_even_in_legacy_auto_mode(self):
+        with patch.object(compare.torch.cuda, "is_available", return_value=False):
+            for mode in ("auto", "cpu", "cuda"):
+                with self.assertRaisesRegex(ValueError, "CUDA"):
+                    compare.evaluation_device(mode)
+        with patch.object(compare.torch.cuda, "is_available", return_value=True):
+            self.assertEqual(compare.evaluation_device("auto"), "cuda")
+            self.assertEqual(compare.evaluation_device("cuda"), "cuda")
+            with self.assertRaisesRegex(ValueError, "CUDA"):
+                compare.evaluation_device("cpu")
+
     def test_preflight_both_models_before_scoring(self):
         def model(history):
             return SimpleNamespace(starting_checkpoint_sha256="a"*64, pair_compatible=True, split_lineage=history)
         row = dict(die="DIE-1",split="test",id="test",original="A")
         args = SimpleNamespace(before=Path("before.pt"),after=Path("after.pt"),mode="pair",
-                               dataset=Path(__file__), runner=Path(__file__), device="cpu")
+                               dataset=Path(__file__), runner=Path(__file__), device="cuda")
         history = nn.lineage([dict(row, split="train")])
         with TemporaryDirectory() as temp, patch.object(compare, "trained_model", side_effect=[
                 (model({}),.5),(model(history),.5)]), patch.object(compare, "reviewed_dataset", return_value=("real",[row])), \
+             patch.object(compare.torch.cuda, "is_available", return_value=True), \
              patch.object(compare, "test_fingerprints", return_value=([],"digest")), \
              patch.object(compare, "predict") as predict, patch.object(compare, "run_rust") as run:
             with self.assertRaisesRegex(ValueError,"후보 모델.*누수"):
