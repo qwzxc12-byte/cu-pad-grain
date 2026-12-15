@@ -2,7 +2,7 @@
 //! 길이, 화소 축척, 잘린 끝의 가중치, 자동 경계 수는 기존 분석 자료에서만 읽는다.
 use std::collections::BTreeMap;
 use pg_base::{Obj, Value};
-use pg_compare::{ManualImage, Position, MANUAL_LOW_CROSSINGS, manual_check, verdict_code};
+use pg_compare::{ManualImage, Position, MANUAL_LOW_CROSSINGS, MANUAL_START_IMAGES, manual_check, verdict_code};
 use pg_measure::{Dir, ManualComparison, ManualCount, compare_manual};
 use pg_pipeline::PartResult;
 use crate::image::ImageEntry;
@@ -11,6 +11,8 @@ use crate::{Session, SessionError, SessionResult};
 
 pub(crate) struct Review {
     key: String,
+    case: pg_input::Case,
+    version: u32,
     condition: String,
     die: Option<String>,
     limit: usize,
@@ -67,7 +69,10 @@ impl Session {
                 .put("pos",line.line.pos).put("runs",Value::Arr(runs)).build());
         }
         if lines.is_empty() {return Err(SessionError::not_ready("셀 수 있는 Cu 구간이 없습니다."));}
+        let pos = position_of(part.part);
         Ok(Obj::new().put("width",im.gray.w).put("height",im.gray.h)
+            .put("replaces", self.reviews.contains_key(&(id.to_owned(), pos)))
+            .put("low_crossings", MANUAL_LOW_CROSSINGS)
             .put("version", self.result_version).put("lines",Value::Arr(lines)).build())
     }
 
@@ -97,6 +102,8 @@ impl Session {
         let pos=position_of(part.part);
         let review=Review{
             key:self.desired_key(im).ok_or_else(invalid)?,
+            case:im.case().ok_or_else(invalid)?,
+            version:self.result_version,
             condition:self.condition_name_of(im.condition.as_deref()).unwrap_or_default(),
             die:self.die_ids.get(id).cloned(),limit,counts,result,
         };
@@ -107,7 +114,7 @@ impl Session {
 
     fn current_review(&self,im:&ImageEntry,pos:Position)->Option<&Review>{
         let r=self.reviews.get(&(im.id.clone(),pos))?;
-        if !im.analyzable() || self.current_analysis(im).is_none()
+        if !im.analyzable() || self.current_analysis(im).is_none() || im.case()!=Some(r.case)
             || self.desired_key(im).as_ref()!=Some(&r.key)
             || self.condition_name_of(im.condition.as_deref()).as_ref()!=Some(&r.condition)
             || self.die_ids.get(&im.id)!=r.die.as_ref(){return None;}
@@ -119,24 +126,36 @@ impl Session {
             .filter_map(|p|self.current_review(im,p).map(|r|r.note(p))).collect()
     }
 
+    pub(crate) fn review_count(&self, id: &str) -> usize {
+        [Position::Single, Position::Upper, Position::Lower].into_iter()
+            .filter(|p| self.reviews.contains_key(&(id.to_owned(), *p))).count()
+    }
+
     /// 부위·CASE·시험선 수가 일치하는 자료만 비교하며 한 사진은 한 번만 센다.
     pub(crate) fn review_summary(&self) -> (String, Value) {
         type Groups = BTreeMap<(pg_compare::Case, Position, usize), BTreeMap<String, Vec<ManualImage>>>;
         let mut groups=Groups::new();
         let mut rows=Vec::new();
+        let mut inactive=Vec::new();
         let mut notes=Vec::new();
-        for (id,pos) in self.reviews.keys(){
+        for ((id,pos), r) in &self.reviews {
             let Some(im)=self.images.get(id) else {continue};
-            let Some(r)=self.current_review(im,*pos) else {continue};
-            let Some(case)=im.case() else{continue};
+            let case = r.case;
             let m=&r.result;
-            rows.push(Obj::new().put("ref",id).put("position",pos.code()).put("case",case.id())
+            let row = Obj::new().put("ref",id).put("position",pos.code()).put("case",case.id())
+                .put("source_version",r.version)
                 .put("name",im.path.display()).put("condition",&r.condition).put("die",r.die.as_deref())
                 .put("lines_per_direction",r.limit).put("analysis_key",&r.key)
                 .put("counts",Value::Arr(r.counts.iter().map(|v|Value::Arr(v.iter().copied().map(Value::from).collect())).collect()))
                 .put("manual_nm",m.manual_mean_nm).put("auto_nm",m.auto_mean_nm).put("ratio",m.ratio)
                 .put("manual_crossings",m.manual_boundaries).put("auto_crossings",m.auto_boundaries)
-                .put("note",r.note(*pos)).build());
+                .put("note",r.note(*pos)).build();
+            // 이전 분석의 기록은 JSON에 따로 남긴다. 현재 수치와 통계에는 넣지 않는다.
+            if self.current_review(im,*pos).is_none() {
+                inactive.push(row);
+                continue;
+            }
+            rows.push(row);
             if let (Some(auto_nm), Some(manual_nm), Some(_))=(m.auto_mean_nm,m.manual_mean_nm,m.ratio){
                 groups.entry((crate::model::compare_case(case), *pos, r.limit)).or_default()
                     .entry(r.condition.clone()).or_default().push(ManualImage{
@@ -177,11 +196,20 @@ impl Session {
                 };
                 let ci=r.ratio_ci.as_ref().map(|v|format!("{:.3} ~ {:.3}",v.lower,v.upper)).unwrap_or_else(||"미산출".to_owned());
                 let low=r.a.n_low_crossings+r.b.n_low_crossings;
+                let small = r.a.n.min(r.b.n) < MANUAL_START_IMAGES;
+                let scattered = r.a.needs_more_images || r.b.needs_more_images;
                 let verdict=match verdict_code(r.verdict) {
-                    "pass" if low==0=>"기준 충족",
-                    "fail"=>"기준 미충족",
+                    "pass" if low==0 && !small && !scattered=>"구간 기준 충족",
+                    "fail"=>"구간 기준 미충족",
                     _=>"판단 보류",
                 };
+                let mut guidance = String::new();
+                if small {
+                    guidance.push_str(&format!(" · 조건당 {MANUAL_START_IMAGES}장 미만, 독립 Die 추가 권장"));
+                }
+                if scattered {
+                    guidance.push_str(" · 비의 분산이 커서 해당 조건을 8~10장으로 늘리세요");
+                }
                 let bias = r.common_bias.map_or_else(
                     || "미산출".to_owned(),
                     |v| format!("{:+.1}%", v * 100.0),
@@ -191,14 +219,16 @@ impl Session {
                     case, part_label(pos), limit, other, r.a.n, reference, r.b.n,
                     number(r.auto_diff.diff), number(r.manual_diff.diff), number(r.ratio_diff),
                     ci, verdict, bias, low
-                );
+                ) + &guidance;
                 if notes.len()<32 {notes.push(note.clone());}
-                pairs.push(Obj::new().put("note",note).put("stats",r.to_json()).build());
+                pairs.push(Obj::new().put("note",note).put("stats",r.to_json())
+                    .put("assessment",verdict).put("guidance",guidance.trim_start_matches(" · ")).build());
             }
         }
         if pairs.len()>31 {notes.push("나머지 대조는 수동 검토 JSON을 참조하세요.".to_owned());}
         let memo=notes.join("\n");
-        let value=Obj::new().put("memo",memo.as_str()).put("rows",Value::Arr(rows)).put("pairs",Value::Arr(pairs)).build();
+        let value=Obj::new().put("memo",memo.as_str()).put("rows",Value::Arr(rows))
+            .put("inactive",Value::Arr(inactive)).put("pairs",Value::Arr(pairs)).build();
         (memo,value)
     }
 

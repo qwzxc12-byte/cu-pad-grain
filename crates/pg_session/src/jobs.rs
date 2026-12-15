@@ -275,13 +275,11 @@ impl Session {
         };
         // 분석 2인데 접합선이 없으면 분석 1처럼 ROI 전체로 결정 size만 잰다(BIF·GPD·void 없음).
         let bond = e.bond_line();
-        let mut voids = None;
-        if e.measures_joint() {
-            match e.void_slot() {
-                Some(v) => voids = v.det.clone(),
-                None => return Err("void를 찾는 중입니다.".to_string()),
-            }
+        if e.measures_joint() && e.void_slot().is_none() {
+            return Err("void를 찾는 중입니다.".to_string());
         }
+        // 미판독 지도를 넣으면 검토한 뒤 0개로 판정한 것처럼 IVL이 0%로 계산된다.
+        let voids = e.current_voids().cloned();
         let settings = self.settings(case);
         let outline = e.outline();
         let gm = if e.measures_joint() {

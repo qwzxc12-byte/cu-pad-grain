@@ -3,6 +3,8 @@
 
 import { h, clear } from "../lib/dom.js";
 import { saveBlob, errorText } from "../lib/api.js";
+import { boundaryDescription } from "./shared/edge-sensitivity.js";
+import { downloadReview } from "./results/review.js";
 
 export const title = "4 보고서";
 export const help = [
@@ -25,6 +27,19 @@ export async function mount(container, ctx) {
     build();
     paint(ctx.store.get() || {});
     ctx.subscribe((v) => paint(v || {}));
+}
+
+export async function canLeave() {
+    const state = S;
+    if (!state || state.stale) return true;
+    if (state.saving) {
+        state.ctx.ui.toast.info("보고서 파일을 준비하고 있습니다. 다운로드 후 이동하세요.");
+        return false;
+    }
+    if (!state.dirty && !state.titlePending) return true;
+    if (await syncTitle(state) !== null || state.stale) return true;
+    return state.ctx.ui.dialog.confirm({title:"저장되지 않은 제목이 있습니다",
+        message:"이동하면 지금 입력한 제목이 사라집니다.",okText:"제목을 버리고 이동"});
 }
 
 export function unmount() {
@@ -88,17 +103,25 @@ async function review(state,v){
         const failed=images.length-ok-excluded;
         const pending=images.filter(a=>a.included&&(a.line?.pending||a.unchecked?.length||a.scale_note)).length;
         const config=r.edge_sensitivity;
-        const models=Object.entries(config.methods||{}).map(([k,m])=>k.toUpperCase()+" · "+
-            (config.checkpoints[k] || config.choices.find(c=>c.value===m)?.label || m));
-        const summary=(r.conditions||[]).map(c=>h("div",{class:"rep-condition"},
-            h("strong",{text:c.name+(c.case?" · "+c.case.toUpperCase():"")}),h("span",{text:(c.parts||[]).map(p=>p.label+" "+(p.intercept?.value==null?"미산출":p.intercept.text+" nm")).join(" · ")})));
+        const models=Object.keys(config.methods||{}).map(k=>k.toUpperCase().replace("CASE","CASE ")+" · "+boundaryDescription(config,k));
+        const summary=(r.conditions||[]).map(c=>{
+            const parts=c.parts||[];
+            const allReference=parts.length && parts.every(p=>p.is_reference);
+            return h("div",{class:"rep-condition"},
+                h("strong",{text:[c.name,c.case_label,c.analysis_label,allReference&&"기준 조건"].filter(Boolean).join(" · ")}),
+                h("span",{text:parts.map(p=>p.label+" "+(p.intercept?.value==null?"미산출":p.intercept.text+" nm")
+                    +(p.is_reference&&!allReference?" (기준 조건)":"")).join(" · ")||"미산출"}));
+        });
         state.review={ok};
         state.overview.replaceChildren(state.ctx.ui.section({title:"저장할 결과 · 기록 "+state.version,
             lead:models.join(" / ")},h("p",{text:"측정 완료 "+ok+"장 · 미산출 "+failed+"장 · 제외 "+excluded+"장"}),
+            r.changes ? h("p",{class:"rep-caution review-memo", text:r.changes}) : null,
             pending?h("p",{class:"rep-caution",text:"장비 보정 또는 영역·접합선 미확인 "+pending+"장 · 보고서에 검토 상태가 함께 기록됩니다."}):null,
             failed?h("p",{class:"rep-caution",text:ok?"미산출 "+failed+"장은 비교값에서 빠집니다.":"측정에 성공한 사진이 없습니다. 결과에서 실패 원인을 확인하세요."}):null,
             summary.length?h("h3",{text:"평균 절편 길이"}):null,summary,
             manual.rows?.length?h("p",{class:"review-memo",text:"동일 시험선 수동 대조 "+manual.rows.length+"건 포함"}):null,
+            manual.inactive?.length?h("p",{class:"rep-caution",text:"이전 설정의 대조 "+manual.inactive.length+"건은 보고서에 포함하지 않습니다."}):null,
+            manual.rows?.length || manual.inactive?.length ? state.ctx.ui.button("대조 기록 JSON 저장",()=>downloadReview(state.version, manual)) : null,
             state.ctx.ui.button("결과 다시 보기",()=>state.ctx.go("results"),{kind:"ghost"})));
         paint(v);
     }catch(err){

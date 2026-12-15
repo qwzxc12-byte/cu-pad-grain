@@ -1390,7 +1390,10 @@ def train_from_window(args):
     with args.runner.open("rb") as runner_file:
         checkpoint["preprocessing_runner_sha256"] = hashlib.file_digest(runner_file, "sha256").hexdigest()
     save_checkpoint(torch, checkpoint, args.run / "unet.pt")
+    with (args.run / "unet.pt").open("rb") as saved_model:
+        model_hash = hashlib.file_digest(saved_model, "sha256").hexdigest()
     json_write(args.run / "training-result.json", {"model": "unet.pt", "architecture":architecture, "source": source, "gpu": gpu,
+               "model_sha256": model_hash,
                "best_epoch": checkpoint.get("best_epoch"), "validation_history": checkpoint.get("validation_history", []),
                "pair_refinement": checkpoint.get("pair_refinement"), "link_loss": checkpoint.get("link_loss"),
                "texture_limits": checkpoint.get("texture_limits"),

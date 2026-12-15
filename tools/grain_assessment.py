@@ -248,7 +248,7 @@ def finalize(report, rows, batches, coverage=None):
     if any(c.get("pair_compatible") for c in (before, after)):
         reason["r3_history"] = "R3 원본 모델의 개발 이력에는 개별 원본 식별자가 없어 전체 대조가 불가능합니다."
     if report.get("previous_test_overlap"):
-        reason["reused"] = "이 PC의 이전 평가에 사용된 시험 영상이 포함되어 있습니다. 후보를 다시 골랐다면 새 Die로 평가하세요."
+        reason["reused"] = "이 PC의 이전 평가에 사용된 시험 영상이 포함되어 있습니다. 반복 측정도 채택 판단을 보류합니다. 독립적인 평가에는 새 Die를 사용하세요."
     for method, label in (("before", "기준"), ("after", "후보")):
         routes = report["inference_routes"][method]
         texture = routes.get("reference_texture", 0)

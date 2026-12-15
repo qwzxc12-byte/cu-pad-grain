@@ -97,6 +97,7 @@ def smoke_test(runner, checkpoint):
 
 def diagnose(runner, model_dir, full=False, *, final_sha256=None):
     checks = []
+    optional_missing = []
 
     def record(name, ok, detail):
         checks.append({"name": name, "ok": ok, "detail": str(detail)[:400]})
@@ -135,7 +136,10 @@ def diagnose(runner, model_dir, full=False, *, final_sha256=None):
                 return "r3-ds384.pt · SHA-256 일치 · 병합 문턱 0.4"
 
             ready = attempt("R3 가중치", pair)
-            if final_sha256:
+            # R3 전용 배포본은 선택 모델이 없다. 설치 흔적이 있는 파일은 반드시 검사한다.
+            if final_sha256 and not (model_dir.parent / "cu-0.4.33").exists():
+                optional_missing.append("0.4.33 최종 학습 모델")
+            elif final_sha256:
                 final = model_dir.parent/"cu-0.4.33"/"cu-grain-0.4.33-final.pt"
                 def verify_final():
                     check_weights(final, final_sha256)
@@ -146,7 +150,9 @@ def diagnose(runner, model_dir, full=False, *, final_sha256=None):
             if full:
                 if ready and gpu and runner.is_file():
                     attempt("R3 추론과 병합", lambda: smoke_test(runner, checkpoint))
-                if gpu:
+                if not any((model_dir / f).exists() for f in ("DS.pt", "best-head.pt")):
+                    optional_missing.append("기본 DS")
+                elif gpu:
                     def legacy():
                         from grain_annotation import starting_model
                         from grain_zpr19 import network_scores
@@ -156,7 +162,8 @@ def diagnose(runner, model_dir, full=False, *, final_sha256=None):
                             raise RuntimeError("기본 DS GPU 추론에 실패했습니다.")
                         return f"DS.pt + best-head.pt · 문턱 {threshold}"
                     attempt("기본 DS", legacy)
-    return {"state": "ready" if all(x["ok"] for x in checks) else "error", "checks": checks}
+    return {"state": "ready" if all(x["ok"] for x in checks) else "error", "checks": checks,
+            "optional_missing": optional_missing}
 
 
 if __name__ == "__main__":

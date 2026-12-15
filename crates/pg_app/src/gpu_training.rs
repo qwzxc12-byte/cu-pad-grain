@@ -35,7 +35,8 @@ fn sample_dataset(dir: &Path) -> Option<PathBuf> {
 }
 
 fn public_cu(dir: &Path) -> Option<PathBuf> {
-    let file = dir.join(concat!("Cu-grain-real-boundaries-", env!("CARGO_PKG_VERSION"), ".zip"));
+    // 프로그램과 데이터셋의 버전은 별개다. 기존에 검증한 자료를 이름 변경 없이 인식한다.
+    let file = dir.join("Cu-grain-real-boundaries-0.4.33.zip");
     file.is_file().then_some(file)
 }
 
@@ -310,12 +311,9 @@ pub fn training_cli(args: &[OsString]) -> SessionResult<()> {
         Some("compare") => {
             let dir = app_dir()?;
             let (python, runner) = runtime(&dir)?;
-            let script = dir.join("tools/company_compare.py");
-            let script = if script.is_file() { script } else {
-                project(&dir).map(|root| root.join("tools/company_compare.py")).filter(|path| path.is_file())
-                    .ok_or_else(|| SessionError::not_ready("실행 파일 옆 tools/company_compare.py를 찾을 수 없습니다."))?
-            };
-            let status = Command::new(python).args(["-E", "-X", "utf8", "-u"]).arg(script)
+            let work = evaluation::prepare_worker()?;
+            let status = Command::new(python).args(["-I", "-B", "-X", "utf8", "-u"])
+                .arg(work.dir.join("company_compare.py"))
                 .args(&args[1..]).arg("--runner").arg(runner).status().map_err(io_error)?;
             if !status.success() {
                 return Err(SessionError::bad_request(format!("회사 데이터 비교가 실패했습니다 ({status}).")));
@@ -844,6 +842,7 @@ impl GpuTraining {
     pub fn status(&self) -> SessionResult<Value> {
         let dir = app_dir()?;
         let mut info = Obj::new().put("example",sample_dataset(&dir).is_some())
+            .put("legacy_ds", weights(&dir).is_ok())
             .put("public_cu",public_cu(&dir).is_some());
         let mut slot = self.job_slot();
         if let Some(job) = slot.as_mut() {

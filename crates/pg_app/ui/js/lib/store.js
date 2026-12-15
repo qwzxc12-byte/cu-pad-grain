@@ -35,8 +35,7 @@ export function normalize(raw) {
     const curIndex = STEP_IDS.indexOf(stage);
     const steps = STEPS.map((def, i) => {
         let state = i < curIndex ? "done" : i === curIndex ? "current" : "locked";
-        // 결과 단계에서는 보고서도 늘 열린다.
-        if (def.id === "report" && serverStage === "results") state = "available";
+        if (def.id === "report" && serverStage === "results" && v.results_ready && v.next?.can !== false) state = "available";
         // 분석이 끝났으면 결과 단계는 끝난 것이다(지금 보는 화면인지는 steps.update의 viewing이 정한다).
         if (def.id === "results" && serverStage === "results" && v.results_ready === true) state = "done";
         let reason = "";
@@ -68,6 +67,9 @@ function lockReason(id, serverStage, next) {
         return { reason: "1 입력에서 [다음]을 누르면 열립니다." + (reasons.length ? " " + reasons.join(" ") : ""), hint: "[다음]으로 열림" };
     }
     if (id === "results" || id === "report") {
+        if (id === "report" && serverStage === "results") {
+            return { reason:reasons.join(" ") || "분석 완료 후 보고서를 열 수 있습니다.", hint:"결과 확인 필요" };
+        }
         return serverStage === "roi"
             ? { reason: "2 ROI 확인에서 [분석 시작]을 누르면 열립니다.", hint: "[분석 시작]으로 열림" }
             : { reason: "이미지를 넣고 2 ROI 확인에서 [분석 시작]을 누르면 열립니다.", hint: "분석 뒤 열림" };

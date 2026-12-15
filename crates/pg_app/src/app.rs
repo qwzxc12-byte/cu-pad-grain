@@ -413,11 +413,12 @@ impl App {
         expected: Option<&str>,
     ) -> SessionResult<pg_report::ReportInput> {
         let json = {
-            let session = self.handle.lock();
+            let mut session = self.handle.lock();
             session.check_result_version(expected)?;
             if session.stage() == pg_session::Stage::Results && session.is_idle() && !session.has_successful_results() {
                 return Err(SessionError::not_ready("측정에 성공한 사진이 없습니다. 실패 원인을 확인한 뒤 다시 분석하세요."));
             }
+            session.note_result_request();
             session.report_input_tz(max_side, tz)?
         };
         pg_report::ReportInput::from_json(&json).map_err(|e| {
@@ -474,8 +475,14 @@ impl App {
         let coordinate = |name| req.query_get(name).and_then(|s| s.parse::<usize>().ok())
             .ok_or_else(|| bad("검토 범위의 좌표와 크기를 확인하세요."));
         let bounds = [coordinate("x")?, coordinate("y")?, coordinate("w")?, coordinate("h")?];
-        let image = if reference.starts_with("raw-") { self.original(reference)? }
-            else { std::sync::Arc::new(self.handle.lock().training_image(reference)?) };
+        let image = if reference.starts_with("raw-") {
+            self.original(reference)?
+        } else {
+            // 조회와 ZIP 생성 모두 편집을 시작한 분석의 원본·경계만 사용한다.
+            let session = self.handle.lock();
+            session.check_result_version(req.header("X-Result-Version"))?;
+            std::sync::Arc::new(session.training_image(reference)?)
+        };
         if req.method == Method::Post {
             Ok(Response::bytes("application/zip", image.archive(bounds, &req.body)?))
         } else {
@@ -529,8 +536,9 @@ impl App {
                 }
             }
             "/api/results" => {
-                let session = s();
+                let mut session = s();
                 session.check_result_version(req.header("X-Result-Version"))?;
+                session.note_result_request();
                 session.results().map(ok_json)
             }
             "/api/training/sample" => self.training_sample(req),
@@ -550,7 +558,9 @@ impl App {
                     Some("jpeg") | Some("jpg") => Format::Jpeg,
                     Some(_) => return Err(bad("'format'은 png 또는 jpeg여야 합니다.")),
                 };
-                let p = s().picture(&r, kind, max, format)?;
+                let session = s();
+                session.check_result_version(req.header("X-Result-Version"))?;
+                let p = session.picture(&r, kind, max, format)?;
                 Ok(picture_response(&p))
             }
             "/api/report/data" => {
@@ -562,7 +572,10 @@ impl App {
                     .transpose()?
                     .unwrap_or(640)
                     .min(4096);
-                s().report_input_tz(max, tz_of(req)).map(ok_json)
+                let mut session = s();
+                session.check_result_version(req.header("X-Result-Version"))?;
+                session.note_result_request();
+                session.report_input_tz(max, tz_of(req)).map(ok_json)
             }
             "/api/report.html" | "/api/report.xlsx" => self.report_file(req),
             _ => Err(SessionError::not_found("그런 API 주소가 없습니다.")),
@@ -617,7 +630,16 @@ impl App {
             Value::parse(&header_text(req, "X-Boundary-Plan")?)
                 .map_err(|_| bad("파일에 적용할 분석 설정을 확인하세요."))?
         } else { body_json(req)? };
-        let checkpoint = if importing || path == "/api/settings/edge-sensitivity" {
+        let setting = importing || path == "/api/settings/edge-sensitivity";
+        let version = if setting { opt_str(&v, "version")? } else { None };
+        let roi_key = opt_str(&v, "roi_key")?;
+        let checkpoint = if setting {
+            // 오래된 창의 가중치 파일을 복사하기 전과 실제 반영 직전에 각각 확인한다.
+            if version.is_some() || roi_key.is_some() {
+                let session = self.handle.lock();
+                session.check_result_version(version.as_deref())?;
+                session.check_roi_key(roi_key.as_deref())?;
+            }
             let method = opt_str(&v, "method")?;
             let pair = method.as_deref() == Some("r3_ds_pair");
             let uses_file = pair || method.as_deref() == Some("ds_checkpoint");
@@ -632,6 +654,18 @@ impl App {
         let mut extra = Obj::new();
         {
             let mut s = self.handle.lock();
+            s.check_roi_key(roi_key.as_deref())?;
+            // 확인 창을 띄운 뒤 다른 창에서 추가한 사진까지 지우거나 새 조건을 덮지 않는다.
+            if let Some(expected) = opt_str(&v, "input_key")?
+                && (s.stage() != pg_session::Stage::Collect
+                    || s.view().get("input_key").and_then(Value::as_str) != Some(expected.as_str()))
+            {
+                return Err(SessionError {
+                    code: "input_changed",
+                    status: 409,
+                    message: "다른 창에서 입력이 바뀌었습니다. 저장된 조건·Die와 축척을 확인한 뒤 다시 적용하세요.".to_owned(),
+                });
+            }
             match path.as_str() {
                 "/api/intercept-review" => {
                     let limit = v.get("lines").and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok())
@@ -644,6 +678,7 @@ impl App {
                     self.training.configure_analysis(&mut s);
                 }
                 "/api/settings/edge-sensitivity" | "/api/settings/edge-sensitivity/file" => {
+                    s.check_result_version(version.as_deref())?;
                     let case = Case::from_id(&req_str(&v, "case")?)
                         .ok_or_else(|| bad("'case'는 case1 또는 case2여야 합니다."))?;
                     let method = opt_str(&v, "method")?
@@ -728,11 +763,6 @@ impl App {
                     "roi" => match s.stage() {
                         pg_session::Stage::Results => s.back_to_roi()?,
                         pg_session::Stage::Collect => {
-                            if let Some(expected) = opt_str(&v, "input_key")?
-                                && s.view().get("input_key").and_then(Value::as_str) != Some(expected.as_str())
-                            {
-                                return Err(SessionError::not_ready("다른 창에서 입력이 바뀌었습니다. 새로고침한 뒤 축척과 조건을 확인하세요."));
-                            }
                             let b = s.collect_blockers();
                             if !b.is_empty() {
                                 return Err(SessionError::not_ready(b.join(" ")));
@@ -741,7 +771,7 @@ impl App {
                         }
                         _ => s.start_roi()?,
                     },
-                    "results" => s.start_analysis()?,
+                    "results" => s.start_comparison(v.get("references"))?,
                     _ => return Err(bad("'to'는 collect, roi, results 가운데 하나입니다.")),
                 },
                 "/api/roi" => s.set_roi_with_cuts(

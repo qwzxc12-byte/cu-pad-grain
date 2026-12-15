@@ -30,6 +30,7 @@ pub mod folders;
 pub mod image;
 mod jobs;
 pub mod model;
+mod plan;
 pub mod render;
 mod report;
 mod results;

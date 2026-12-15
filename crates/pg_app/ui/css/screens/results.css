@@ -43,7 +43,11 @@
 .screen-results .res-img-note.is-out { color: var(--ink-faint); }
 .screen-results .res-out { font-size: var(--fs-small); }
 .screen-results .res-view { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
-.screen-results .res-view-title { margin: 0; }
+.screen-results .res-view-title { margin: 0; overflow-wrap:anywhere; }
+.screen-results .res-history summary {cursor:pointer;color:var(--warn-ink);padding:6px 0;}
+.screen-results .res-history p {white-space:pre-line;overflow-wrap:anywhere;}
+.screen-results .res-table--images tr.is-click:focus-visible {outline:2px solid var(--brand);outline-offset:-2px;}
+.screen-results .res-table--images tr.is-selected th.res-img {box-shadow:inset 4px 0 var(--brand);}
 .screen-results .res-voids { display: flex; flex-direction: column; gap: 4px; }
 .screen-results .res-voids-title { margin: 0; font-weight: 600; font-size: var(--fs-small); }
 .screen-results .res-voids-wrap { max-height: 30vh; overflow: auto; }

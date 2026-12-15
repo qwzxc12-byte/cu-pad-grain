@@ -444,6 +444,111 @@ fn only_one_included_picture_per_source_or_explicit_die() {
 }
 
 #[test]
+fn auto_case2_accepts_an_optional_correction_but_does_not_require_one() {
+    let mut s = session();
+    let id = s.upload(&small(11, false, true), "a.tif", "").unwrap();
+    let image = &s.images[&id];
+    let (w, h) = image.px().unwrap();
+    assert!(image.asks_device() && !image.device_unanswered());
+    assert!(image.decision.vertical.unverified && h > w);
+    assert!(s.collect_blockers().is_empty());
+    s.set_device_answer(Some(&id), Some(pg_input::DeviceAnswer::Yes)).unwrap();
+    assert_eq!(s.images[&id].px(), Some((w, w)));
+    assert!(!s.images[&id].decision.vertical.unverified);
+    s.set_device_answer(Some(&id), Some(pg_input::DeviceAnswer::Unknown)).unwrap();
+    assert_eq!(s.images[&id].px(), Some((w, h)));
+    assert!(s.images[&id].decision.vertical.unverified);
+}
+
+#[test]
+fn mixed_bond_availability_keeps_distinct_references_and_records_changes() {
+    use pg_base::Value;
+    let mut s = session();
+    let mut bonded = Vec::new();
+    for (i, name) in ["A", "B", "C"].iter().enumerate() {
+        for joint in [false, true] {
+            let seed = 31 + (i * 2 + usize::from(joint)) as u64;
+            let file = format!("test-{seed}.tif");
+            let id = s.upload(&small(seed, true, false), &file, &format!("{name}/{file}")).unwrap();
+            if joint {
+                bonded.push(id);
+            } else {
+                drop_auto_bond(s.images.get_mut(&id).unwrap());
+            }
+        }
+    }
+    s.start_roi().unwrap();
+    restore_all(&mut s);
+    for id in bonded {
+        let mid = s.images[&id].gray.h as f64 / 2.0;
+        s.set_bond(&id, Some((mid, 0.0))).unwrap();
+    }
+    s.run_pending_jobs();
+    let first = Value::parse(r#"[{"id":"case1-grain","condition":"A"},{"id":"case1-joint","condition":"B"}]"#).unwrap();
+    let repeated = Value::parse(r#"[{"id":"case1-grain","condition":"A"},{"id":"case1-grain","condition":"B"}]"#).unwrap();
+    assert!(s.start_comparison(Some(&repeated)).is_err());
+    assert_eq!(s.stage, Stage::Roi);
+    s.start_comparison(Some(&first)).unwrap();
+    s.run_pending_jobs();
+    s.note_result_request();
+    let r = s.results().unwrap();
+    let rows = r.get("conditions").and_then(Value::as_array).unwrap();
+    let c = rows.iter().find(|row| row.get("name").and_then(Value::as_str)==Some("C")).unwrap();
+    let parts = c.get("parts").and_then(Value::as_array).unwrap();
+    assert_eq!(parts.len(), 3);
+    for p in parts {
+        let expected = if p.get("position").and_then(Value::as_str)==Some("single") { "A" } else { "B" };
+        let cmp = p.get("comparison").unwrap();
+        assert_eq!(cmp.get("reference").and_then(Value::as_str), Some(expected));
+    }
+    let bond = c.get("bond").unwrap().get("comparison").unwrap();
+    assert_eq!(bond.get("reference").and_then(Value::as_str), Some("B"));
+    s.back_to_roi().unwrap();
+    let next = Value::parse(r#"[{"id":"case1-grain","condition":"B"},{"id":"case1-joint","condition":"B"}]"#).unwrap();
+    s.start_comparison(Some(&next)).unwrap();
+    assert_eq!(s.pending_count(), 0, "기준만 바꾸면 다시 검출하지 않는다");
+    s.note_result_request();
+    let memo = s.change_summary();
+    assert!(memo.contains("비교 기준"));
+    assert!(!memo.contains("경계 검출 설정"));
+    assert!(s.report_input(0).unwrap().to_json().contains("비교 기준"));
+}
+
+#[test]
+fn unreadable_bond_is_not_reported_as_zero_voids() {
+    let mut s = session();
+    let id = s.upload(&small(10, true, false), "joint.tif", "").unwrap();
+    s.start_roi().unwrap();
+    let before = s.roi_key();
+    s.run_pending_jobs();
+    assert_eq!(s.roi_key(), before, "자동 검출의 완료는 사용자 설정을 바꾸지 않는다");
+    let entry = s.images.get_mut(&id).unwrap();
+    let det = Arc::make_mut(entry.voids.as_mut().unwrap().det.as_mut().unwrap());
+    det.grades.data.fill(pg_pad::void_grade::UNREVIEWED);
+    det.status = pg_pad::OutlineStatus::NotFound;
+    det.void_count = 0;
+    let shape = entry.shape_json();
+    let vs = shape.get("voids").unwrap();
+    assert_eq!(vs.get("state").unwrap().as_str(), Some("not_found"));
+    assert!(vs.get("count").unwrap().is_null());
+    s.start_analysis().unwrap();
+    s.run_pending_jobs();
+    let results = s.results().unwrap();
+    for key in ["images", "conditions"] {
+        let bond = results.get(key).unwrap().as_array().unwrap()[0].get("bond").unwrap();
+        assert!(!bond.is_null());
+        for field in ["void_count", "pore_count", "ivl"] {
+            assert!(bond.get(field).unwrap().is_null(), "{key}.{field}");
+        }
+    }
+    let report = s.report_input(0).unwrap();
+    let record = &report.get("images").unwrap().as_array().unwrap()[0];
+    assert!(record.get("bond").unwrap().get("void_count").unwrap().is_null());
+    assert!(record.get("bond").unwrap().get("void_length_nm").unwrap().is_null());
+    assert!(record.get("review_note").unwrap().as_str().unwrap().contains("void 미산출"));
+}
+
+#[test]
 fn same_test_lines_are_validated_and_reported_by_case_and_position() {
     let mut s = session();
     let mut ids = Vec::new();
@@ -459,6 +564,7 @@ fn same_test_lines_are_validated_and_reported_by_case_and_position() {
     }
     s.start_analysis().unwrap();
     s.run_pending_jobs();
+    s.note_result_request();
     for id in ids.iter().rev() {
         let version = s.result_version.to_string();
         let plan = s.review_plan(&version, id, "single", 5).unwrap();
@@ -495,12 +601,28 @@ fn same_test_lines_are_validated_and_reported_by_case_and_position() {
     }
     assert_eq!(v.get("pairs").unwrap().as_array().unwrap().len(), 1);
     let memo = v.get("memo").and_then(pg_base::Value::as_str).unwrap();
+    assert!(memo.contains("조건당 5장 미만") && memo.contains("판단 보류"));
     assert!(memo.contains("평균 절편 길이 차이 자동"));
     assert!(memo.contains("공통 편향 +0.0%"));
     assert!(s.report_input(0).unwrap().to_json().contains("동일 시험선 대조"));
+    s.note_result_request();
+    assert!(s.change_summary().is_empty(), "수동 대조를 재분석으로 세지 않는다");
     s.back_to_roi().unwrap();
     s.set_edge_sensitivity(pg_input::Case::Case2, 50.0).unwrap();
     s.start_analysis().unwrap();
     s.run_pending_jobs();
+    s.note_result_request();
     assert!(!s.report_input(0).unwrap().to_json().contains("동일 시험선 대조"));
+    let after = s.review_results(&s.result_version.to_string()).unwrap();
+    assert_eq!(after.get("inactive").unwrap().as_array().unwrap().len(), 4);
+    assert!(after.get("rows").unwrap().as_array().unwrap().is_empty());
+    assert!(s.change_summary().contains("경계 검출 설정"));
+    assert!(s.report_input(0).unwrap().to_json().contains("결과 조회 후 변경 1건"));
+    s.back_to_roi().unwrap();
+    s.set_edge_sensitivity(pg_input::Case::Case2, 40.0).unwrap();
+    s.start_analysis().unwrap();
+    s.run_pending_jobs();
+    let restored = s.review_results(&s.result_version.to_string()).unwrap();
+    assert_eq!(restored.get("rows").unwrap().as_array().unwrap().len(), 4);
+    assert!(restored.get("inactive").unwrap().as_array().unwrap().is_empty());
 }

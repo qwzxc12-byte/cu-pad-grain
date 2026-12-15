@@ -78,7 +78,7 @@ export function mountEvaluation(api, context, onBusy) {
     function update() {
         const ctx = context();
         if (!chosenSource && !picker.files.length) source.value = ctx.samples.length ? "samples" : "dataset";
-        if (!busy) choices(ctx);
+        if (!busy && ctx.job.state!=="connecting") choices(ctx);
         const saved = source.value==="dataset";
         el("eval-upload").hidden = !saved;
         el("eval-manage").hidden = saved;
@@ -90,6 +90,7 @@ export function mountEvaluation(api, context, onBusy) {
             saved && badDataset ? badDataset : summary.text;
         let issue = "";
         if (ctx.job.state==="running" || ctx.submitting) issue = "학습을 마친 뒤 평가할 수 있습니다.";
+        else if (ctx.job.state==="connecting") issue = ctx.job.error || "학습 상태를 확인하고 있습니다.";
         else if (ctx.checking || waiting) issue = "환경과 실행 상태를 확인하고 있습니다.";
         else if (ctx.gpuUnavailable) issue = "GPU를 사용할 수 없습니다. 상단 AI 환경에서 문제를 확인하고 다시 진단하세요.";
         else if ((saved && loading) || (!saved && ctx.importing)) issue = "자료를 불러오고 있습니다.";
@@ -107,14 +108,15 @@ export function mountEvaluation(api, context, onBusy) {
             }
         }
         const noBase = ctx.job.state==="done" && ctx.job.result?.checkpoint_architecture && !el("eval-before").value;
-        el("eval-scope").textContent = noBase ?
-            "이번 학습의 시작 가중치가 현재 비교 목록에 없습니다. 기준 모델을 직접 선택하세요." :
+        const incompatible = ctx.job.result?.checkpoint_architecture && mode.value==="pair" && ctx.job.result.validation?.postprocessing!=="r3_ds_pair";
+        el("eval-scope").textContent = incompatible ? "이번 학습 결과는 S5에서 선택할 수 있습니다. 영역 쌍 병합에 쓸 후보를 직접 고르세요." : noBase ?
+            "이번 학습의 시작 가중치가 이 방식의 비교 목록에 없습니다. 기준 모델을 직접 선택하세요." :
             "최종 평가용 수동 라벨만 채점합니다. 모델과 분석 기본값은 그대로 유지됩니다.";
         el("eval-inputs").disabled = busy;
         start.disabled = busy || !!issue;
         start.textContent = busy ? "평가 진행 중…" : "최종 평가 시작";
         const same = el("eval-before").value===el("eval-after").value && el("eval-before").value!=="file";
-        el("eval-why").textContent = busy ? "" : issue || (same ? "동일한 모델을 선택했습니다. 반복 측정용으로만 사용하세요." : "훈련과 검증 자료는 분할 이력만 대조합니다.");
+        el("eval-why").textContent = busy ? "" : issue || (same ? "같은 모델입니다. 반복 측정도 평가 이력에 남습니다." : "훈련과 검증 자료는 분할 이력만 대조합니다.");
     }
 
     function setBusy(value) {
@@ -142,6 +144,7 @@ export function mountEvaluation(api, context, onBusy) {
         try {
             const state = await api.get("/api/evaluation/status",{signal});
             if (signal.aborted) return;
+            if (waiting && !el("eval-refresh").hidden) message("");
             waiting = false;
             el("eval-refresh").hidden = true;
             const changed = state.id!==activeRun || busy;
@@ -156,6 +159,8 @@ export function mountEvaluation(api, context, onBusy) {
                 message("");
                 setup.open = false;
                 showReport(state,wasBusy && !page.hidden);
+            } else if (state.state==="idle") {
+                showReport(null);
             } else if (state.state==="failed" && changed) {
                 setup.open = true;
                 showReport(null);

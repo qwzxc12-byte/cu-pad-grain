@@ -114,3 +114,10 @@
 
 .roi-card .roi-scale {font-size:var(--fs-small);color:var(--ink-soft);margin:3px 0;line-height:1.4;overflow-wrap:anywhere;}
 .screen-roi .roi-card .roi-card-cond {white-space:normal;overflow-wrap:anywhere;}
+.screen-roi .roi-reference {grid-column:1/-1; display:flex;flex-wrap:wrap;align-items:flex-end;gap:8px 16px;border-top:1px solid var(--line);padding-top:12px;}
+.screen-roi .roi-reference[hidden],.screen-roi .roi-method-help:has(p[hidden]) {display:none;}
+.screen-roi .roi-reference .ui-field {flex:1 1 230px;min-width:0;max-width:100%;}
+.screen-roi .roi-reference select {width:100%;max-width:100%;}
+.screen-roi .roi-reference p {margin:0 0 6px;font-size:var(--fs-small);}
+.screen-roi .roi-method-help {grid-column:1/-1;display:flex;align-items:center;gap:6px;flex-wrap:wrap;}
+.screen-roi .roi-edit-title {overflow-wrap:anywhere;}

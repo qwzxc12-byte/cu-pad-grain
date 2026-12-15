@@ -1,5 +1,6 @@
 import { h } from "../../lib/dom.js";
 import { errorText, saveBlob } from "../../lib/api.js";
+import { resultHeaders } from "../shared/images.js";
 import { boundary, GrainEdits } from "./grain-edits.js";
 import { createJob, readJob, restoreJob, previewProposal } from "./label-exchange.js";
 
@@ -24,6 +25,7 @@ const splitNames = {train:"훈련", tune:"검증", test:"최종 평가"};
 // options.assist === false hides the DS U-Net draft and agent proposals, so the labels stay independent of the model.
 // options.conflict({die, original, source}) returns a reason that blocks saving, or "".
 export function openGrainEditor(api, im, onSample, options = {}) {
+    const headers = resultHeaders(options.resultVersion);
     const assist = options.assist !== false;
     const title = options.split ? splitNames[options.split]+" 데이터 만들기" : "학습 데이터 생성";
     const dlg = h("dialog", {class:"grain-editor", "aria-label":title});
@@ -40,7 +42,7 @@ export function openGrainEditor(api, im, onSample, options = {}) {
     const singleRow=label("이 범위에는 표시할 결정립 경계가 없습니다 ",single);
     singleRow.hidden=true;
     const confirmReview = h("input", {type:"checkbox"});
-    const die = h("input", {placeholder:"예: W03-D17", maxlength:"80", size:"13", value:options.die ?? ""});
+    const die = h("input", {placeholder:"예: W03-D17", maxlength:"80", size:"13", value:options.die ?? im.die_id ?? ""});
     const split = h("select", {}, option("", "선택"), option("train","훈련"), option("tune","검증"), option("test","최종 평가"));
     split.value = options.split ?? "";
     const radius = h("select", {}, ...[1,3,6,12,24].map(n => option(n, String(n)+" px")));
@@ -85,7 +87,7 @@ export function openGrainEditor(api, im, onSample, options = {}) {
     const closeButton = button("닫기", requestClose);
     const jump=button("저장 항목으로",()=>{footer.scrollIntoView({block:"nearest"});die.focus();});
     jump.hidden=true;
-    dlg.append(h("header", {}, h("h2", {text:title}), h("span", {text:im.file_name}), jump, closeButton), phases, guide,
+    dlg.append(h("header", {}, h("h2", {text:title}), h("span", {text:options.displayName || im.file_name}), jump, closeButton), phases, guide,
         h("div", {class:"ge-body"}, h("div", {class:"ge-view"}, nav, host),
             h("div", {class:"ge-side"}, hint, controls, message, proposalRow, savedRow, scaleRow, footer, agentActions)),
         jobFile, proposalFile);
@@ -216,7 +218,7 @@ export function openGrainEditor(api, im, onSample, options = {}) {
         if (!bounds) { status("원본에서 검토할 사각형을 드래그하세요."); return; }
         busy = true; status("선택 범위의 원본과 grain 번호를 불러오는 중입니다.");
         try {
-            const response = await api.raw(endpoint(), {signal:controller.signal});
+            const response = await api.raw(endpoint(), {headers,signal:controller.signal});
             const buffer = await response.arrayBuffer();
             if (!dlg.open) return;
             model = new GrainEdits(bounds.w,bounds.h,buffer);
@@ -436,7 +438,7 @@ export function openGrainEditor(api, im, onSample, options = {}) {
                 die:die.value.trim(),split:split.value,agent_assisted:model.agentAssisted,
                 no_boundary_confirmed:noEdges&&single.checked,edit_actions:edits,
                 cnn_seen:model.cnnSeen,cnn_applied:model.cnnApplied,px_w_nm:pxW.valueAsNumber,px_h_nm:pxH.valueAsNumber});
-            const res = await api.raw(endpoint(), {method:"POST",body,signal:controller.signal});
+            const res = await api.raw(endpoint(), {method:"POST",body,headers,signal:controller.signal});
             const file = await res.blob();
             const name = im.file_name.replace(/\.[^.]+$/, "").replace(/[\\/:*?"<>|]/g,"_");
             const kind = splitNames[split.value].replace(" ","");
@@ -548,7 +550,7 @@ export function openGrainEditor(api, im, onSample, options = {}) {
     window.addEventListener("beforeunload",beforeUnload);
     document.body.append(dlg); dlg.showModal(); observer.observe(host);
     chooseRegion(); status("원본 미리보기를 불러오는 중입니다.");
-    api.getBlob((im.manual ? "/api/annotation/overview?" : "/api/image?")+new URLSearchParams({ref:im.ref,kind:"base",max:"1600"}),{signal:controller.signal})
+    api.getBlob((im.manual ? "/api/annotation/overview?" : "/api/image?")+new URLSearchParams({ref:im.ref,kind:"base",max:"1600"}),{headers,signal:controller.signal})
         .then(blob => createImageBitmap(blob)).then(bitmap => {
             if (!dlg.open) { bitmap.close(); return; }
             overview = bitmap; status(""); redraw();

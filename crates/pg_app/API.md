@@ -27,7 +27,7 @@
   자동으로 빠진다(2단계에서 [다시 넣기]로 되살려 ROI를 그릴 수 있다). 이온빔 영상이 아닌 이미지도 빠진다.
 - 확인 표시(`flags`)는 넷뿐이다: `roi_check`(ROI 확인), `bond_check`(분석 2의 접합선 확인), `void_check`(void 확인),
   `analysis_failed`(분석 실패). 확인하지 않아도 분석은 시작할 수 있다(자동 값으로 분석하고 보고서 부록에 '확인 안 함'으로 적는다).
-- 조건이 여럿이면 차이 통계의 기준은 묶음마다 첫 조건(이름순)이다.
+- 조건이 여럿이면 ROI에서 같은 CASE의 전체 사진과 접합 사진을 나누어 기준 조건을 고른다. 기본값은 이름순 첫 조건이다. 위·아래 pad와 접합면은 같은 기준을 쓴다. 선택한 기준이 미산출이면 다른 조건으로 바꾸지 않는다.
 
 ## 2. 오류
 
@@ -78,7 +78,13 @@ PNG 미리보기는 긴 변 기준 최대 640화소이며, Watershed 색상 지�
 `seq`(보기의 차례 번호. 더 큰 쪽이 새 상태이고, 이미 받은 것보다 작은 보기는 버린다),
 `progress`(void 검출·분석 진행. `running`이면 화면이 1초마다 다시 읽는다), `report_title`(정한 제목, 없으면 조건 이름으로 만든 제목).
 
-세션 보기의 `result_version`은 새 분석이나 분석 설정 변경 때 증가한다. 결과 조회와 HTML·Excel 저장에서 `X-Result-Version` 머리말을 보내고 제목 변경 시 `version` 문자열을 보내면 결과 교체 시 409를 돌려준다. 입력에서 ROI로 갈 때 `input_key`를 보내면 현재 사진·조건·축척과 대조한다. 중복 원본이나 같은 Die ID는 대표 사진 한 장만 남겨야 한다.
+세션의 `result_version`은 분석 시작, 결과에서 검출 설정 변경, 수동 대조 제출 때 증가한다. 결과 표·그림·분석 기반 학습 샘플 조회와 생성·보고서 자료·HTML·Excel 요청에 `X-Result-Version` 머리말을 붙인다. 결과에서 제목이나 검출 설정을 바꿀 때는 본문에 `version` 문자열을 보낸다. 번호나 단계가 달라졌으면 409로 거절한다. 직접 연 원본의 학습 샘플은 별도 원본 ID로 확인한다.
+
+입력 화면의 조건·Die·축척 변경, 사진 제거, 초기화와 ROI 이동에 `input_key`를 보내면 현재 사진·조건·축척과 대조한다. 불일치하면 409 `input_changed`로 거절한다. 최신 보기를 받은 뒤 초안과 비교한다. 같은 원본이나 같은 Die ID는 대표 사진 한 장만 남긴다.
+
+ROI 편집과 검출 설정, 분석 시작은 `roi_key`로 사진 구성·포함 여부·조건·축척·ROI·접합선·검출 설정을 대조한다. 자동 void 계산의 진행률은 이 값에 영향을 주지 않는다. 분석 시작 시 `references`에 현재 묶음마다 `{"id":"case1-joint","condition":"조건 A"}` 꼴로 하나씩 보낸다. 기존 호출처럼 생략하면 저장된 선택 또는 기본값을 사용한다.
+
+`review_count`는 보관 중인 사진·부위별 수동 기록 수다. 결과 표의 사진별 수는 현재 분석과 일치하는 기록만 센다. `GET /api/intercept-review`의 `rows`와 `pairs`에는 현재 대조와 비교가, `inactive`에는 설정·포함 여부가 달라진 이전 기록이 들어간다. 각 기록에 `source_version`이 있다. `pairs[].stats.verdict`는 구간 계산 결과이고, `assessment`와 `guidance`는 표본 수·교차점·산포를 함께 본 해석이다. 시험선 요청의 `replaces`는 재제출 시 교체 여부, `low_crossings`는 교차점 부족 기준이다. `changes`에는 완료된 결과 요청 사이에 바뀐 항목을 최근 20건까지 표시한다.
 
 ### 4.1 1 입력(`collect`)
 
@@ -87,7 +93,7 @@ PNG 미리보기는 긴 변 기준 최대 640화소이며, Watershed 색상 지�
   `excluded`가 있으면 자동으로 빠진 이미지다.
   - `pixel`: `ask`(픽셀 크기를 사용자에게 받는 이미지인지. 장비 정보에 있으면 false), `value`(넣은 값), `own`(이 이미지에 따로
     넣었는지), `recorded_nm`(장비 정보 값), `w_nm`·`h_nm`(지금 쓰는 가로·세로 nm/px, 세로는 보정 포함. 못 정했으면 null).
-  - `device`: `ask`(장비가 높이를 보정했는지 받는 이미지인지: 사용자가 고른 CASE 2이고 장비 정보에 읽을 수 있는 보정 기록이 없음),
+  - `device`의 `ask`는 보정 기록을 읽을 수 없는 CASE 2에서 높이 보정 여부를 지정할 수 있다는 뜻이다. 자동 판별한 CASE 2의 답은 선택 사항이며, 수동 판별에서만 답이 필수다.
     `answer`(`yes` 보정함 / `no` 보정하지 않음 / `unknown` 모름 / null 아직 안 고름), `label`, `factor`(세로에 곱하는 남은 배율),
     `unverified`('장비 보정 여부 미확인').
 - `conditions[]`: 조건마다 `auto_case`(장비 정보 판별, 조건 안에서 다르거나 없으면 null), `case`(지금 쓸 CASE),
@@ -102,6 +108,7 @@ PNG 미리보기는 긴 변 기준 최대 640화소이며, Watershed 색상 지�
 {
   "stage": "collect",
   "result_version": 0,
+  "review_count": 0,
   "input_key": "입력값 SHA-256",
   "stage_label": "1 입력",
   "steps": [{ "step": 1, "id": "collect", "label": "입력", "current": true }],
@@ -117,6 +124,7 @@ PNG 미리보기는 긴 변 기준 최대 640화소이며, Watershed 색상 지�
       "path": "로트/조건 A/die 0.tif",
       "condition": "f0123456789ab",
       "source_id": "원본 SHA-256",
+      "review_count": 0,
       "die_id": null,
       "condition_name": "조건 A",
       "case": "case1",
@@ -167,7 +175,7 @@ PNG 미리보기는 긴 변 기준 최대 640화소이며, Watershed 색상 지�
   - `shape.bond`: 분석 2의 접합선 `{y0, slope, source, label, review, candidate, state}`(`label`·`review`는 화면·보고서가 함께 쓰는 이름(자동 / 후보(확인 안 함) / 자동 후보 확인 / 직접 위치 수정)과 검토 상태, `candidate`는 확인할 후보의 지문(자신 있는 자동 선이나 직접 고친 선이면 null), `source`: `auto`·`candidate`(확인 안 한 후보)·`confirmed`(지금 후보를 [맞음])·`manual`, y = y0 + slope·x, `state`: `auto`·`candidate`(확인 필요 후보)·`manual`).
     고르는 순서: 사용자가 끈 선 → ROI 안에서 찾은 선(ROI를 고치면 새 ROI로 다시 찾는다) → pad 찾기가 절연막에서 찾은 선.
     없으면 null이고, 그 이미지는 ROI 전체로 결정 size만 잰다(BIF·GPD·void 없음). 선을 그으면 분석 2 전체로 다시 잰다.
-  - `shape.voids`: 분석 2만. `{state}`: `computing`(찾는 중), `no_line`(접합선이 없어 못 찾음), `auto`, `needs_confirm`, `not_found`, 그리고 찾았으면 `count`(void 수). 분석 1이면 null.
+  - `shape.voids`는 접합 분석에서만 제공한다. `state`는 `computing`(계산 중), `no_line`(접합선 없음), `auto`, `needs_confirm`, `not_found`(판독 불가)다. `count`는 계면 void와 주변 pore를 합친 확정 수이고 `suspected`는 의심 수다. 판독 불가는 0과 구분해 개수를 비운다. `revision`은 현재 ROI와 접합선에 해당하는 그림의 식별자이며 `reason`은 확인이 필요한 이유다.
   - `flags[]`: `{code, label, message, sig, can_accept, resolved}`(`sig`는 지금 자동 값의 지문). `can_accept`이면 [맞음]을 누를 수 있다.
   - `analysis_state.state`: `not_started`(2단계), `queued`, `running`, `done`, `failed`, `waiting`(void 찾는 중, `message`에 사유), `excluded`, `not_ready`.
 - `summary`: `total`, `to_check`(확인이 필요한 장수), `excluded`, `analyzable`.
@@ -179,8 +187,12 @@ PNG 미리보기는 긴 변 기준 최대 640화소이며, Watershed 색상 지�
 {
   "…": "",
   "stage": "roi",
+  "roi_key": "분석 대상과 설정의 SHA-256",
+  "review_count": 0,
+  "references": [{"id":"case1-joint","label":"CASE 1 · 위·아래 pad와 접합면","choices":["조건 A","조건 B"],"selected":null}],
   "images": [
     {
+      "review_count": 0,
       "die_id": null,
       "px_w_nm": 8,
       "px_h_nm": 8,
@@ -283,6 +295,8 @@ ROI·결과 단계의 세션 보기와 결과 응답에는 `edge_sensitivity`가
 ```json example=results
 {
   "ready": true,
+  "result_version": 1,
+  "changes": "",
   "title": "조건 A · 조건 B grain size 비교",
   "edge_sensitivity": {
     "default": 40,
@@ -352,6 +366,7 @@ ROI·결과 단계의 세션 보기와 결과 응답에는 `edge_sensitivity`가
       "file_name": "die 0.tif",
       "path": "로트/조건 A/die 0.tif",
       "die_id": null,
+      "review_count": 0,
       "condition_name": "조건 A",
       "case": "case1",
       "case_label": "CASE 1 접합 pad",
@@ -480,13 +495,19 @@ POST는 같은 좌표와 길이 접두어를 쓰며 헤더에 `revision`, `die`,
 
 CLI는 명령 형식과 좌표를 검사한다. 웹 UI에서 **교정안 불러오기**를 누르면 영상, 분석 설정, 범위, 작업 픽셀의 SHA-256을 대조하고 동작을 순서대로 미리 적용한다. 분할이 성립하지 않거나 합칠 두 grain이 이웃하지 않으면 동작 번호를 표시하고 기존 라벨을 보존한다. 미리보기 체크로 전후를 비교한 뒤 **반영** 또는 **버리기**를 고른다. 반영한 묶음은 한 번에 실행 취소할 수 있다. 검토 완료 후 저장한 ZIP에는 `label_origin`이 기록된다. 에이전트 교정안을 반영한 샘플은 학습 또는 조정에 사용하고, 최종 평가에는 독립적으로 검토한 샘플을 사용한다.
 
-## 크기별 검출과 학습 이력 (0.4.32)
+## 크기별 검출과 학습 이력
+
+0.4.38의 `GET /api/learning/status`는 기존 DS 전이학습 파일 두 개가 있으면 `legacy_ds`를 true로 보낸다. 완료 결과의 `model_sha256`은 저장한 가중치 파일 전체의 SHA-256이다. 화면에서 `GET /api/learning/model?id=ID`로 받은 파일의 이름은 `Cu-grain-ID.pt`다. 시작 가중치의 지문은 `starting_checkpoint_sha256`이다.
+
+진단의 `optional_missing`은 설치되지 않아 검사하지 않은 선택 모델의 이름 목록이다. 0.4.33 폴더가 있는데 파일이 누락되거나 해시가 다르면 오류로 처리한다. R3는 필수 검사 항목이다. 웹 화면은 GPU 연산과 가중치를 검사하며 CLI의 `train check`는 합성 추론도 검사한다.
 
 `GET /api/learning/status` 완료 결과의 `validation_history`는 각 epoch의 `size_recall`에 검증 D10·D90(nm), `small`, `middle`, `large`의 검수 수·검출 수·재현율, `merge_excess_rate` 및 `split_excess_rate`를 보관한다. 분모가 없는 구간의 재현율과 측정이 불완전한 epoch의 `selection_loss`는 null이다. 초과 비율은 검수 개수로 나눈 수다. 검수 100개당 초과 수로 표시하려면 100을 곱한다. `pair_refinement`가 `r3-multiscale-links/v1`이면 v2 체크포인트에 1·3·6·12화소의 경계 모델과 시작 디코더가 포함된다. R3에서만 보정을 사용한다. 기존 v1은 종전과 같이 실행한다.
 
 최종 평가 `totals`와 `per_die`에는 `merge_excess`, `split_excess`, 두 초과 비율, `merged_rate`(과병합/예측), `over_split_rate`(과분할/검수)가 추가된다. 체크포인트별 `pair_refinement`는 실제 적용한 보정을 기록한다. 기존 보고서를 읽을 때는 새 필드가 없을 수 있다.
 
-## 최종 평가 API (0.4.31)
+## 최종 평가 API
+
+화면에서 최종 평가가 성공하면 이 PC의 평가 폴더에 사용 이력이 남는다. 동일 자료로 반복 평가해도 `previous_test_overlap`과 `reused`가 적용된다. 보고서 ZIP은 해당 실행 폴더의 `report/report.zip`에도 남는다. 다운로드 파일에는 로컬 대조용 `test-keys.json`이나 가중치가 들어가지 않는다.
 
 `POST /api/evaluation/start`는 4바이트 little-endian 헤더 길이, UTF-8 JSON 헤더, 그 뒤에 순서대로 ZIP과 직접 선택한 가중치 파일을 붙인 본문을 받는다. 헤더 한도는 64 KiB이고 전체 요청은 1 GiB 이하다. 이 세션의 토큰을 사용한다. 서버는 입력을 임시 폴더에 복사하고 비동기로 로컬 평가를 실행한다. 분석 설정은 변경하지 않는다.
 

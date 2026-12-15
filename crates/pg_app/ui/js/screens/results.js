@@ -9,6 +9,7 @@ import { reviewControls, reviewPanel } from "./results/review.js";
 import { resultFigures } from "./results/figures.js";
 import { openGrainEditor } from "./results/grain-editor.js";
 import { sensitivityControls } from "./shared/edge-sensitivity.js";
+import { imageNames } from "./shared/images.js";
 
 export const title = "3 결과";
 export const help = [
@@ -17,7 +18,7 @@ export const help = [
         items: [
             "평균 절편 길이: 시험선이 grain 경계와 만나는 사이의 평균 길이입니다(이미지마다 낸 값의 평균).",
             "평균의 신뢰구간: 그 조건의 평균 절편 길이가 들어 있을 범위입니다. 이미지가 1장이면 없습니다.",
-            "조건 차이: 조건 줄 아래에 기준 조건 대비 차이(비교 조건 − 기준)와 차이의 95% 구간을 보입니다. 차이가 있는지는 두 평균의 구간이 겹치는지가 아니라 이 차이의 구간이 0을 포함하는지로 봅니다. 기준은 첫 조건(이름순)입니다.",
+            "조건 차이는 비교할 값에서 기준값을 뺀 값입니다. 기준 조건은 ROI 확인에서 선택합니다. 같은 CASE와 부위끼리 비교하며, 차이의 95% 구간이 0을 포함하면 방향을 확정하기 어렵습니다.",
             "ASTM 번호: ASTM E112 grain size 번호 G입니다. 클수록 grain이 작습니다.",
             "평균 ECD: grain 넓이와 같은 넓이의 원 지름 평균입니다.",
             "한 조건에 CASE 1과 CASE 2가 섞여 있으면 줄을 나눠 따로 셉니다.",
@@ -25,7 +26,10 @@ export const help = [
             "BIF·GPD·void 수·IVL은 joint void + 결정 size 분석에서만 나옵니다. 접합선이 없는 이미지는 결정 size(전체)만 나옵니다.",
             "계면 void: 접합선에 닿은 확정 void 수입니다(IVL에 듭니다). 주변 pore: 접합선 둘레에서 찾았지만 접합선에서 떨어진 확정 void 수입니다(IVL에 들지 않습니다).",
             "IVL: 접합선 길이 가운데 계면 void가 놓인 비율입니다. '잠정'은 void를 다 보지 못한 구간이 있다는 뜻입니다.",
-            "이미지 줄을 누르면 원본과 분석 결과를 나란히 볼 수 있습니다. [결정립 분할 과정 보기]를 열면 대비 보정부터 최종 경계까지 같은 이미지의 여섯 단계를 비교합니다."
+            "이미지 줄을 누르거나 Enter를 눌러 원본과 경계를 비교합니다. 중간 그림이 있는 분석에서만 [결정립 분할 과정 보기]가 열립니다.",
+            "ECD에 쓴 결정립 수는 ROI 경계에서 잘린 결정립을 제외한 수입니다. 자동으로 찾은 전체 영역 수와 다를 수 있습니다.",
+            "수동 세기는 방향별 시험선 수를 고르고, 각 선에서 교차점이 없어도 확인합니다. 같은 CASE·부위·시험선 수끼리 대조합니다.",
+            "다른 조건이나 분석 설정으로 바꾸기 전에 [대조 기록 JSON 저장]으로 상세 개수를 보관하세요."
         ]
     }
 ];
@@ -53,7 +57,7 @@ function build() {
     S.reportBtn = ui.button("보고서 만들기", () => S.ctx.go("report"), { kind: "primary", size: "big", icon: "arrowRight" });
     S.reportBtn.disabled = true;
     S.sensitivity = sensitivityControls(S.ctx);
-    S.head = ui.screenHeader({ title: "3 결과", lead: "이미지별 결과에서 원본과 검출 결과를 비교하고 결정립 분할 과정을 볼 수 있습니다.", actions: [S.sensitivity.el, S.reportBtn] });
+    S.head = ui.screenHeader({ title: "3 결과", lead: "이미지별 결과에서 사진을 골라 원본과 검출 경계를 비교하고 같은 시험선에서 수동으로 대조하세요.", actions: [S.sensitivity.el, S.reportBtn] });
     S.body = h("div", { class: "res-body" });
     S.root.append(S.head, S.body);
 }
@@ -88,6 +92,7 @@ async function load() {
         const r = await state.ctx.api.get("/api/results", { signal: request.signal, headers:{"X-Result-Version":String(version)} });
         if (S !== state || state.request !== request) return;
         if (r && r.ready && JSON.stringify([version, r.edge_sensitivity || {}]) === state.settingsKey) {
+            S.version = version;
             S.res = r;
             paint();
         } else {
@@ -115,7 +120,7 @@ function comparisonSummary(conds) {
         if(!x?.intercept)continue;
         const d=x.intercept;
         rows.push(h("div",{class:"res-contrast"},
-            h("strong",{text:x.condition+" − "+x.reference+" · "+part.label}),
+            h("strong",{text:[x.condition+" − "+x.reference, c.case_label, part.label].filter(Boolean).join(" · ")}),
             h("span",{text:minus(d.text)+" nm"}),
             h("small",{text:d.ci?x.conf+" 구간 "+minus(d.ci)+" nm · "+(d.contains_zero?"0 포함":"0 미포함"):"신뢰구간을 계산할 독립 표본이 부족합니다."})));
     }
@@ -156,6 +161,7 @@ function paint() {
     clear(S.body);
     const conds = Array.isArray(r.conditions) ? r.conditions : [];
     const imgs = Array.isArray(r.images) ? r.images : [];
+    S.names = imageNames(imgs);
     const anyJoint = conds.some((c) => c.analysis === "joint");
     S.multi = new Set(conds.map((c) => c.name)).size > 1;
     const kinds = new Set(conds.map(kindText));
@@ -167,10 +173,13 @@ function paint() {
     const summary = "측정 완료 "+ok+"장 · 미산출 "+missing+"장 · 제외 "+excluded+"장";
     S.body.append(h("div",{class:"res-counts",role:"status"},
         h("strong",{text:summary}),
+        h("span",{text:"결과 기록 "+S.version}),
         h("span",{text:!ok?"실패 사유를 확인한 뒤 다시 분석하세요. 보고서로 저장할 값이 없습니다.":
             (unverified?"검토가 필요한 사진 "+unverified+"장 · ":"")+"독립 Die당 한 장을 기준으로 비교합니다."})));
+    if (r.changes) S.body.append(h("details", {class:"res-history"},
+        h("summary", {text:r.changes.split("\n")[0]}), h("p", {text:r.changes.split("\n").slice(1).join("\n")})));
     if(S.multi)S.body.append(comparisonSummary(conds));
-    if(ok)S.body.append(reviewPanel(S.ctx,S.ctx.store.get().result_version));
+    if(ok)S.body.append(reviewPanel(S.ctx, S.version));
     S.body.appendChild(ui.section({ title: "조건별 결과", lead: kindLine || null }, conditionTable(conds, anyJoint, kinds.size > 1)));
 
     S.viewHost = h("div", { class: "res-view" });
@@ -251,16 +260,21 @@ function diffRow(name, cmp, d, n, nRef) {
     const count = (x) => (x === null || x === undefined ? "—" : x);
     return h("tr", {}, h("th", { scope: "row", text: name }),
         h("td", { class: "is-num res-diff-val", text: d ? minus(d.text) + unit : "낼 수 없음" }),
-        h("td", { class: "is-num", text: d && d.ci ? minus(d.ci) + unit : "없음" }),
+        h("td", { class: "is-num", text: d && d.ci ? minus(d.ci) + unit : "미산출" }),
         h("td", { text: !d || d.contains_zero === null || d.contains_zero === undefined ? "—" : d.contains_zero ? "0 포함" : "0 미포함" }),
         h("td", { class: "is-num", text: count(n) + " · " + count(nRef) }));
 }
 
 // 조건 줄 아래의 차이 칸: 같은 조건·CASE·부위의 기준 대비 차이와 주의할 점.
 function diffBlock(c) {
-    const rows = [];
+    // 접합선이 없는 사진은 '전체'로 집계되므로 위·아래 pad와 기준이 다를 수 있다.
+    const groups = new Map();
+    function rowsFor(x) {
+        const key = JSON.stringify([x.condition, x.reference, x.conf]);
+        if (!groups.has(key)) groups.set(key, { comparison:x, rows:[] });
+        return groups.get(key).rows;
+    }
     const notes = [];
-    let first = null;
     const joint = c.analysis === "joint";
     for (const p of Array.isArray(c.parts) ? c.parts : []) {
         const x = p.comparison;
@@ -269,15 +283,13 @@ function diffBlock(c) {
             if (p.no_comparison) notes.push(at + p.no_comparison);
             continue;
         }
-        first = first || x;
-        rows.push(diffRow(at + "평균 절편 길이", x, x.intercept, x.n, x.n_ref), diffRow(at + "평균 ECD", x, x.ecd, x.ecd_n, x.ecd_n_ref));
+        rowsFor(x).push(diffRow(at + "평균 절편 길이", x, x.intercept, x.n, x.n_ref), diffRow(at + "평균 ECD", x, x.ecd, x.ecd_n, x.ecd_n_ref));
         for (const t of x.notes || []) notes.push(at + t);
     }
     const b = c.bond;
     const y = b && b.comparison;
     if (y) {
-        first = first || y;
-        rows.push(diffRow("BIF", y, y.bif, y.n, y.n_ref), diffRow("GPD", y, y.gpd, y.gpd_n, y.gpd_n_ref));
+        rowsFor(y).push(diffRow("BIF", y, y.bif, y.n, y.n_ref), diffRow("GPD", y, y.gpd, y.gpd_n, y.gpd_n_ref));
         if (b.accuracy_note) notes.push("BIF·GPD: " + b.accuracy_note);
         const pend = [[y.condition, reviewText(y.review)], [y.reference, reviewText(y.review_ref)]].filter((z) => z[1]).map((z) => z[0] + " " + z[1]);
         if (pend.length) notes.push("BIF·GPD: 접합선 " + pend.join(", "));
@@ -285,12 +297,13 @@ function diffBlock(c) {
     } else if (b && b.no_comparison) {
         notes.push("접합면: " + b.no_comparison);
     }
-    if (!rows.length && !notes.length) return null;
+    if (!groups.size && !notes.length) return null;
     return h("div", { class: "res-diff" },
-        first ? h("p", { class: "res-diff-title", text: first.reference + " 기준 차이 (" + first.condition + " − " + first.reference + ")" }) : null,
-        rows.length ? h("table", { class: "res-diff-table" },
-            h("thead", {}, h("tr", {}, th("지표"), th("차이", true), th("차이의 " + first.conf + " 구간", true), th("0 포함 여부"), th("die 수 (" + first.condition + " · " + first.reference + ")", true))),
-            h("tbody", {}, rows)) : null,
+        Array.from(groups.values(), ({comparison:x, rows}) => h("div", {},
+            h("p", { class: "res-diff-title", text: x.reference + " 기준 차이 (" + x.condition + " − " + x.reference + ")" }),
+            h("table", { class: "res-diff-table" },
+                h("thead", {}, h("tr", {}, th("지표"), th("차이", true), th("차이의 " + x.conf + " 구간", true), th("0 포함 여부"), th("Die 수 (" + x.condition + " · " + x.reference + ")", true))),
+                h("tbody", {}, rows)))),
         notes.length ? h("ul", { class: "res-diff-notes" }, Array.from(new Set(notes)).map((t) => h("li", { text: t }))) : null);
 }
 
@@ -323,24 +336,25 @@ function td(text, num, extra) {
 
 function conditionTable(conds, anyJoint, showKind) {
     const showPart = anyJoint;
-    const head = h("tr", {}, th("조건"), showKind ? th("시편 · 분석") : null, th("장수", true), showPart ? th("위치") : null, th("n", true),
+    const head = h("tr", {}, th("조건"), showKind ? th("시편 · 분석") : null, th("대상 장수", true), showPart ? th("위치") : null, th("절편 산출 Die 수", true),
         th("평균 절편 길이 (nm)", true), th("평균의 신뢰구간 (nm)", true), th("ASTM 번호", true), th("평균 ECD (nm)", true),
         anyJoint ? [th("BIF (%)", true), th("GPD", true), th("계면 void", true), th("주변 pore", true), th("IVL (%)", true), th("접합선", true)] : null);
     const body = h("tbody");
     for (const c of conds) {
         const parts = Array.isArray(c.parts) && c.parts.length ? c.parts : [null];
+        const allReference = parts.every(p => p?.is_reference);
         const span = String(parts.length);
         parts.forEach((p, i) => {
             const tr = h("tr", { class: i === 0 && "is-first" });
             if (i === 0) {
                 const note = condNote(c);
                 tr.appendChild(h("th", { scope: "row", rowspan: span, class: "res-cond" }, h("span", { text: c.name }),
-                    S.multi && (c.parts || []).some((x) => x.is_reference) ? h("span", { class: "res-img-cond", text: "차이의 기준" }) : null,
+                    S.multi && allReference ? h("span", { class: "res-img-cond", text: "차이의 기준" }) : null,
                     note ? h("span", { class: "res-img-note", text: note }) : null));
                 if (showKind) tr.appendChild(h("td", { rowspan: span, text: kindText(c) }));
                 tr.appendChild(h("td", { rowspan: span, class: "is-num", text: imagesText(c) }));
             }
-            if (showPart) tr.appendChild(td(p ? p.label : ""));
+            if (showPart) tr.appendChild(td(p ? p.label+(S.multi && p.is_reference && !allReference ? " · 기준" : "") : ""));
             tr.appendChild(td(partN(p), true));
             tr.append(cell(p ? val(p.intercept) : "", [], "res-main"), td(p ? p.intercept_ci : "", true), td(p ? val(p.astm) : "", true), td(p ? val(p.ecd) : "", true));
             if (anyJoint && i === 0) {
@@ -377,7 +391,7 @@ function imageTable(imgs, anyJoint) {
             const tr = h("tr", { class: [!done && "is-dim", i === 0 && "is-first"], dataset: { ref: im.ref } });
             if (i === 0) {
                 tr.appendChild(h("th", { scope: "row", rowspan: span, class: "res-img" },
-                    h("span", { class: "res-img-name", text: im.file_name + (im.die_id ? " · Die "+im.die_id : "") }),
+                    h("span", { class: "res-img-name", text: S.names.get(im.ref) + (im.die_id ? " · Die "+im.die_id : "") }),
                     h("span", { class: "res-img-cond", text: im.condition_name + (S.caseMixed ? " · " + (im.case_label || "CASE 미정") : "") }),
                     note ? h("span", { class: ["res-img-note", !done && "is-out"], text: note }) : null));
             }
@@ -458,13 +472,14 @@ function select(ref) {
     }
     releaseFigures();
     clear(S.viewHost);
-    const figure = resultFigures(S.ctx, im, result);
+    const figure = resultFigures(S.ctx, im, result, S.version);
     S.figures = figure;
     const metrics = h("dl", { class: "res-selected-metrics" });
     const metric = (label, text) => metrics.appendChild(h("div", {}, h("dt", { text: label }), h("dd", { text })));
     for (const p of result.parts) {
         metric(p.label + " 평균 절편 (nm)", val(p.intercept));
         metric(p.label + " 평균 ECD (nm)", val(p.ecd));
+        metric(p.label + " ECD에 쓴 결정립 수", countText(p.grain_count));
     }
     if (result.bond) {
         const b = result.bond;
@@ -474,8 +489,10 @@ function select(ref) {
         metric("IVL (%)", ivlText(b));
         metric("접합선", lineName(result));
     }
-    const edit = S.ctx.ui.button("학습 데이터 생성", () => openGrainEditor(S.ctx.api, im));
-    S.viewHost.append(h("h3", { class: "res-view-title", text: result.file_name + " · " + result.condition_name }), metrics, figure.el, reviewControls(S.ctx, im, result), edit);
+    const displayName = [S.names.get(ref), result.condition_name, result.die_id && "Die " + result.die_id].filter(Boolean).join(" · ");
+    const options = { displayName, resultVersion:S.version };
+    const edit = S.ctx.ui.button("학습 데이터 생성", () => openGrainEditor(S.ctx.api, im, null, options));
+    S.viewHost.append(h("h3", { class: "res-view-title", text: displayName }), metrics, figure.el, reviewControls(S.ctx, im, result), edit);
     if (result.bond) S.viewHost.appendChild(voidTable(result.bond));
     else if (result.bond_note) S.viewHost.appendChild(h("p", { class: "ui-muted", text: result.bond_note }));
 }
@@ -486,7 +503,7 @@ function voidTable(b) {
     const box = h("div", { class: "res-voids" });
     if (!list.length) {
         const found = Number.isFinite(b.void_count);
-        box.appendChild(h("p", { class: "ui-muted res-voids-title", text: found ? "void 없음" : "void를 찾지 않은 이미지입니다." }));
+        box.appendChild(h("p", { class: "ui-muted res-voids-title", text: found ? "검출한 void와 pore가 없습니다." : "void 미산출 · 접합 부위를 판독하지 못했습니다." }));
         return box;
     }
     // 계면 void: 접합선에 닿은 것(IVL에 든다). 주변 pore: 접합선에서 떨어진 것(IVL에 들지 않는다).

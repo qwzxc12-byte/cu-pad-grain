@@ -56,6 +56,8 @@ const DRAW_MIN_AREA = 4; // 그리기: 이보다 좁은(원본 화소²) 다각�
  * @param {number} [opts.sourceHeight]
  * @param {string} [opts.label] 보기 칸 이름(화면 낭독기)
  * @param {boolean} [opts.toolbar=true] 확대·축소 도구 줄을 보일지
+ * @param {boolean} [opts.baseOnly=false] 겹침 없는 분석 입력을 보여 주는 창
+ * @param {{x:number,y:number}[]} [opts.fitPoints] 윤곽을 그리지 않고 맞춤에만 쓰는 점
  * @param {boolean} [opts.legend=true] 범례를 보일지
  * @param {Node[]} [opts.tools] 도구 줄 오른쪽에 더할 요소
  * @param {(url: string) => Promise<Blob>} [opts.loadBlob] 문자열 주소를 받는 함수(보통 api.getBlob). 주면 /api/ 주소도 쓸 수 있다
@@ -132,8 +134,8 @@ export function createViewer(host, opts) {
             tbtn("fit", "pad에 맞춤 (0)", () => fit(), "맞춤"),
             tbtn("fit", "영상 전체 보기 (9)", () => fitAll(), "전체"),
             tbtn("actual", "100% (1)", () => zoomTo(1), "100%"),
-            h("span", { class: "ui-viewer-sep", "aria-hidden": "true" }),
-            holdBtn,
+            o.baseOnly ? null : h("span", { class: "ui-viewer-sep", "aria-hidden": "true" }),
+            o.baseOnly ? null : holdBtn,
             o.tools && o.tools.length ? h("span", { class: "ui-viewer-tools" }, o.tools) : null
         );
     }
@@ -183,9 +185,10 @@ export function createViewer(host, opts) {
     }
     // pad 윤곽이 있으면 그 둘레(가장자리 여유 15 %, 최소 24화소)를 보기 칸에 맞춘다. 없으면 영상 전체.
     function padBox() {
-        if (!outline || !outline.pts || outline.pts.length < 3 || !W || !H) return null;
+        const points = outline?.pts || o.fitPoints;
+        if (!points || points.length < 3 || !W || !H) return null;
         let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-        for (const p of outline.pts) {
+        for (const p of points) {
             x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y);
         }
         if (!(x1 > x0 && y1 > y0)) return null;
@@ -1421,7 +1424,7 @@ export function createViewer(host, opts) {
         // 보기 위에 띄운 단추는 단추 스스로 키를 처리한다.
         if (e.target.closest && e.target.closest("button, input, select, a")) return;
         if (draw && drawKey(e)) return;
-        if (k === " " && !mod) {
+        if (k === " " && !mod && !o.baseOnly) {
             e.preventDefault();
             if (!e.repeat) setOverlaysHidden(true);
             return;

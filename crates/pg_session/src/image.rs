@@ -387,9 +387,11 @@ impl ImageEntry {
         self.voids.as_ref().filter(|v| v.key == key)
     }
 
-    /// 지금 입력과 맞는 void 검출 결과(검출을 마쳤고 내부 오류가 없었을 때).
+    /// 실제로 접합부를 판독한 결과만 반환한다. 판독 불가는 검출 0개와 다르다.
     pub fn current_voids(&self) -> Option<&Arc<BondVoidDetection>> {
-        self.void_slot().and_then(|v| v.det.as_ref())
+        self.void_slot()
+            .and_then(|v| v.det.as_ref())
+            .filter(|v| v.status != OutlineStatus::NotFound)
     }
 
     /// void 검출을 다시 해야 하는지(분석할 이미지이고 분석 2이며 접합선이 있는데 결과가 없거나 낡음).
@@ -427,12 +429,11 @@ impl ImageEntry {
                 || self.decision.needs.contains(&NeededInput::PixelSize))
     }
 
-    /// 장비가 높이를 보정했는지 사용자에게 받는 이미지인지: 사용자가 고른 CASE 2이고 장비 정보에 읽을 수 있는
-    /// 보정 기록이 없다(이미 답한 것 포함).
+    /// 높이 보정 기록이 없는 CASE 2. 자동 판별한 사진도 사용자가 보정 여부를 알면 정정할 수 있다.
     pub fn asks_device(&self) -> bool {
         !self.device_excluded()
             && self.case() == Some(Case::Case2)
-            && (self.device_unanswered()
+            && (self.device_unanswered() || self.decision.vertical.unverified
                 || matches!(
                     self.decision.vertical.device,
                     DeviceCorrection::UserYes
@@ -524,7 +525,8 @@ impl ImageEntry {
                 (None, _) => Obj::new().put("state", "no_line").build(),
                 (Some(_), None) => Obj::new().put("state", "computing").build(),
                 (Some(_), Some(None)) => Obj::new().put("state", "not_found").build(),
-                (Some(_), Some(Some(v))) => Obj::new()
+                (Some(key), Some(Some(v))) => Obj::new()
+                    .put("revision", key)
                     .put(
                         "state",
                         match v.status {
@@ -533,7 +535,9 @@ impl ImageEntry {
                             OutlineStatus::NotFound => "not_found",
                         },
                     )
-                    .put("count", v.void_count)
+                    .put("count", (v.status != OutlineStatus::NotFound).then_some(v.void_count))
+                    .put("suspected", (v.status != OutlineStatus::NotFound).then_some(v.suspected_count))
+                    .put("reason", v.reasons.first().map(String::as_str))
                     .build(),
             }
         };

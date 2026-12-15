@@ -7,10 +7,16 @@ param(
 )
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
-$dist=if (Test-Path -LiteralPath (Join-Path $root 'dist\cu-pad-grain-0.4.32.exe')) { Join-Path $root dist } else { $root }
-$check=Join-Path $dist 'Cu-grain-training-0.4.32.cmd'
+$dist=if (Test-Path -LiteralPath (Join-Path $root 'dist') -PathType Container) { Join-Path $root dist } else { $root }
+$launcher = Get-ChildItem -LiteralPath $dist -File -Filter 'Cu-grain-training-*.cmd' |
+    Where-Object { $_.BaseName -match '^Cu-grain-training-(\d+\.\d+\.\d+)$' -and
+        (Test-Path -LiteralPath (Join-Path $dist "cu-pad-grain-$($Matches[1]).exe") -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $dist "cu-grain-preprocess-$($Matches[1]).exe") -PathType Leaf) } |
+    Sort-Object { [version]($_.BaseName.Substring('Cu-grain-training-'.Length)) } -Descending |
+    Select-Object -First 1
+if (!$launcher) { throw 'No matching Cu Grain launcher, app and preprocessor.' }
+$check=$launcher.FullName
 $target=Join-Path $dist 'python-env'
-if (!(Test-Path -LiteralPath $check -PathType Leaf)) { throw 'Missing 0.4.32 launcher.' }
 if (Test-Path -LiteralPath $target) { throw 'python-env already exists. Keep the existing environment and run the launcher with check.' }
 $Python=(Resolve-Path -LiteralPath $Python).Path
 & $Python -I -B -c "import sys,struct; sys.exit(0 if sys.version_info[:2]==(3,12) and struct.calcsize('P')==8 else 1)"

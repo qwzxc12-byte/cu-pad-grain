@@ -277,10 +277,20 @@ fn edits_only_in_roi_stage_and_only_changed_images_rerun() {
             .to_json()
     };
     assert_eq!(row(&before, &b), row(&after, &b));
-    // 되돌리면 처음 결과와 같다.
+    // 되돌리면 측정값은 처음과 같아야 한다. 이전 화면이 새 결과를 덮어쓰지 않도록 번호는 갱신한다.
     se.back_to_roi().unwrap();
     se.reset_roi(&a).unwrap();
     se.start_analysis().unwrap();
     se.run_pending_jobs();
-    assert_eq!(se.results().unwrap().to_json(), before.to_json());
+    let restored = se.results().unwrap();
+    let version = |r: &Value| r.get("result_version").and_then(Value::as_i64).unwrap();
+    assert!(version(&before) < version(&after));
+    assert!(version(&after) < version(&restored));
+    let content = |mut r: Value| {
+        if let Value::Obj(fields) = &mut r {
+            fields.retain(|(key, _)| key != "result_version");
+        }
+        r.to_json()
+    };
+    assert_eq!(content(restored), content(before));
 }

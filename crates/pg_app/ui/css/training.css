@@ -118,6 +118,7 @@
 .wiz-figure img { display:block; width:100%; image-rendering:pixelated; border-radius:6px; background:#111; }
 .wiz-figure figcaption { color:var(--ink-soft); font-size:13px; margin-top:6px; }
 .wiz-note { color:var(--ink-soft); font-size:14px; line-height:1.6; max-width:80ch; }
+#model-fingerprint, #model-status, #result-note { overflow-wrap:anywhere; }
 .wiz-actions { display:flex; gap:10px; flex-wrap:wrap; margin-top:16px; }
 .wiz-dir { color:var(--ink-soft); font-size:13px; overflow-wrap:anywhere; }
 #result-status:empty { display:none; }

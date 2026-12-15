@@ -10,10 +10,16 @@ const processSteps = (method, contrast) => [
     ["측정에 사용한 결정립 경계", ["base", "boundaries"]]
 ];
 
-export function resultFigures(ctx, im, result) {
+export function resultFigures(ctx, im, result, version) {
     const { api, ui } = ctx;
-    const cache = createImageCache(api);
-    let active = true;
+    let active = true, stale = false;
+    const cache = createImageCache(api, { version, onStale() {
+        if (stale || !active) return;
+        stale = true;
+        status.hidden = false;
+        status.replaceChildren("분석 결과가 바뀌었습니다. ",
+            ui.button("현재 결과 확인", () => ctx.store.refresh().catch(e => ui.toast.error(e))));
+    } });
     const get = (kind) => cache.get(kind, im.ref, kind, 1600);
     const rawHost = h("div");
     const overlayHost = h("div");
@@ -30,16 +36,17 @@ export function resultFigures(ctx, im, result) {
         to.zoomTo(v.z,(from.viewport.clientWidth/2-v.tx)/v.z,(from.viewport.clientHeight/2-v.ty)/v.z);
         applied.set(to,to.getView());
     }
-    const raw = ui.createViewer(rawHost, { ...options, onViewChange:v=>mirror(raw,overlay,v), label: im.file_name + " 원본", legend: false });
-    const overlay = ui.createViewer(overlayHost, { ...options, onViewChange:v=>mirror(overlay,raw,v), label: im.file_name + " 분석 결과", legend: true });
     const roi = im.shape || {};
+    const fitPoints = roi.roi?.map(([x, y]) => ({ x, y }));
+    const raw = ui.createViewer(rawHost, { ...options, fitPoints, baseOnly:true, onViewChange:v=>mirror(raw,overlay,v), label: im.file_name + " 분석 입력", legend: false });
+    const overlay = ui.createViewer(overlayHost, { ...options, onViewChange:v=>mirror(overlay,raw,v), label: im.file_name + " 분석 결과", legend: true });
     const caption = roi.roi_edited ? "분석 결과 · 수정한 ROI" : "분석 결과 · 자동 ROI";
     const status = h("p", { role: "status", class: "ui-muted", text: "그림을 불러오는 중입니다…" });
     link.addEventListener("change",()=>{ applied.delete(raw); mirror(raw,overlay,raw.getView()); });
     const el = h("div", { class: "res-figures" },
         h("label",{class:"res-sync"},link," 원본과 분석 결과 확대·이동 함께하기"),
         h("div", { class: "res-pair" },
-            h("figure", {}, h("figcaption", { text: "입력 원본" }), rawHost),
+            h("figure", {}, h("figcaption", { text: "분석 입력 · 경계 표시 없음" }), rawHost),
             h("figure", {}, h("figcaption", { text: caption }), overlayHost)), status);
 
     async function compare() {
@@ -59,17 +66,17 @@ export function resultFigures(ctx, im, result) {
                 if (!active) return;
             }
             if (roi.roi && roi.roi.length >= 3) {
-                overlay.setOutline({ points: roi.roi.map(([x, y]) => ({ x, y })), cuts: roi.cut_edges, editable: false, label: roi.roi_edited ? "수정한 ROI" : "자동 ROI" });
+                overlay.setOutline({ points: fitPoints, cuts: roi.cut_edges, editable: false, label: roi.roi_edited ? "수정한 ROI" : "자동 ROI" });
             }
             if (im.analysis === "joint" && roi.bond) {
                 overlay.setBond({ y0: roi.bond.y0, slope: roi.bond.slope, state: roi.bond.source || roi.bond.state, editable: false });
             }
-            overlay.fitAll();
+            overlay.fit();
             paired=true;
             mirror(overlay,raw,overlay.getView());
-            status.hidden = true;
+            if (!stale) status.hidden = true;
         } catch (err) {
-            if (active) status.textContent = err.message + " 이미지 줄을 다시 눌러 주세요.";
+            if (active && !stale) status.textContent = err.message + " 이미지 줄을 다시 눌러 주세요.";
         }
     }
 
@@ -98,7 +105,7 @@ export function resultFigures(ctx, im, result) {
                 const urls = await Promise.all(kinds.map(get));
                 if (!active) return false;
                 if (urls.some((url) => !url)) {
-                    panels[i].textContent = "그림을 읽지 못했습니다. 접었다가 다시 열어 주세요.";
+                    panels[i].textContent = stale ? "이전 분석의 그림입니다. 현재 결과를 확인하세요." : "그림을 읽지 못했습니다. 접었다가 다시 열어 주세요.";
                     return false;
                 }
                 urls.forEach((src, j) => panels[i].appendChild(h("img", { src, alt: j ? "" : name })));

@@ -205,6 +205,7 @@ impl Session {
 
     fn collect_image_json(&self, e: &ImageEntry) -> Value {
         Obj::new()
+            .put("review_count", self.review_count(&e.id))
             .put("source_id", e.fingerprint.as_str())
             .put("die_id", self.die_ids.get(&e.id).map(String::as_str))
             .put("ref", e.id.as_str())
@@ -351,6 +352,7 @@ impl Session {
 
     fn roi_image_json(&self, e: &ImageEntry) -> Value {
         Obj::new()
+            .put("review_count", self.review_count(&e.id))
             .put("die_id", self.die_ids.get(&e.id).map(String::as_str))
             .put("px_w_nm", e.decision.scale.px_w_nm)
             .put("px_h_nm", e.decision.scale.px_h_nm)
@@ -386,6 +388,7 @@ impl Session {
             .put("image_count", self.images.len())
             .put("progress", self.progress_json())
             .put("report_title", self.report_title())
+            .put("review_count", self.reviews.len())
             .put("result_version", self.result_version)
     }
 
@@ -531,6 +534,8 @@ impl Session {
                 );
                 v.set("conditions", self.conditions_json());
                 if self.stage == Stage::Roi {
+                    v.set("references", self.reference_options());
+                    v.set("roi_key", self.roi_key());
                     let b = self.analysis_blockers();
                     let (action, label) = if all_done && self.is_idle() {
                         ("results", "결과 보기")
@@ -539,11 +544,15 @@ impl Session {
                     };
                     v.set("next", Session::next_json(action, label, b.is_empty(), b));
                 } else {
-                    v.set("results_ready", self.is_idle());
-                    v.set(
-                        "next",
-                        Session::next_json("report", "보고서", true, Vec::new()),
-                    );
+                    let ready = self.is_idle();
+                    let mut reasons = Vec::new();
+                    if !ready {
+                        reasons.push("분석이 끝나면 보고서를 열 수 있습니다.".to_owned());
+                    } else if !self.has_successful_results() {
+                        reasons.push("측정에 성공한 사진이 없습니다. 실패 원인을 확인하세요.".to_owned());
+                    }
+                    v.set("results_ready", ready);
+                    v.set("next", Session::next_json("report", "보고서", reasons.is_empty(), reasons));
                 }
             }
         }

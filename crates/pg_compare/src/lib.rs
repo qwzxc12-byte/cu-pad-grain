@@ -78,7 +78,7 @@ pub use crate::model::{
 pub use crate::reference::{ReferenceInfo, ReferenceState};
 pub use crate::sentence::{NOT_VERIFIED, Sentence, sentences_json};
 pub use crate::stat::{Diff, Interval, Stat, StatStatus, diff_display};
-pub use pg_stats::{ManualCriteria, ManualVerdict};
+pub use pg_stats::{MANUAL_START_IMAGES, ManualCriteria, ManualVerdict};
 
 /// 조건 비교 전체 결과.
 #[derive(Debug, Clone, PartialEq)]

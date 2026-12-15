@@ -95,6 +95,21 @@ impl Evaluation {
     }
 }
 
+/// 화면과 명령줄 모두 이 실행 파일을 만들 때 검증한 평가 코드를 사용한다.
+pub(super) fn prepare_worker() -> SessionResult<Scratch> {
+    let work = Scratch::new()?;
+    write_modules(&work.dir)?;
+    write_pair_modules(&work.dir)?;
+    for (name, code) in [
+        ("company_compare.py", include_str!("../../../../tools/company_compare.py")),
+        ("grain_assessment.py", include_str!("../../../../tools/grain_assessment.py")),
+        ("grain_assessment_report.py", include_str!("../../../../tools/grain_assessment_report.py")),
+    ] {
+        fs::write(work.dir.join(name), code).map_err(io_error)?;
+    }
+    Ok(work)
+}
+
 impl GpuTraining {
     fn evaluation_slot(&self) -> MutexGuard<'_, Option<Evaluation>> {
         self.evaluation.lock().unwrap_or_else(|e| e.into_inner())
@@ -148,16 +163,7 @@ impl GpuTraining {
         let (python, runner) = runtime(&app_dir()?)?;
         let (before_name, before) = self.snapshot(input.before)?;
         let (after_name, after) = self.snapshot(input.after)?;
-        let work = Scratch::new()?;
-        write_modules(&work.dir)?;
-        write_pair_modules(&work.dir)?;
-        for (name, code) in [
-            ("company_compare.py", include_str!("../../../../tools/company_compare.py")),
-            ("grain_assessment.py", include_str!("../../../../tools/grain_assessment.py")),
-            ("grain_assessment_report.py", include_str!("../../../../tools/grain_assessment_report.py")),
-        ] {
-            fs::write(work.dir.join(name), code).map_err(io_error)?;
-        }
+        let work = prepare_worker()?;
         let dataset = if input.dataset {
             let path = work.dir.join("selected.zip");
             fs::write(&path, input.archives[0]).map_err(io_error)?;

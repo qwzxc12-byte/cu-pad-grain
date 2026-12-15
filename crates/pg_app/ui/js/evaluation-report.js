@@ -74,7 +74,7 @@ function showHeadline(status) {
     const method = r.mode==="pair" ? "Cu 분석 · 영역 쌍 병합 문턱 "+r.pair_threshold.toFixed(2) :
         "S5 · 문턱 "+m.before.s5_threshold.toFixed(2)+" / "+m.after.s5_threshold.toFixed(2);
     el("eval-info").textContent = [r.source==="synthetic" ? "합성" : "실측", "최종 평가 "+before.images+"장",
-        "Die "+before.dies+"개", method, r.device.toUpperCase()].join(" · ");
+        "Die "+before.dies+"개", method, r.device.toUpperCase(), "평가 기록 "+status.id].join(" · ");
     function modelDetail(key) {
         const routes = r.inference_routes?.[key];
         if (routes?.cu_microscope || routes?.cu_affinities) {

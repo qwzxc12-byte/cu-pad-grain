@@ -78,6 +78,46 @@ class Diagnostics(unittest.TestCase):
         self.assertEqual([c["name"] for c in report["checks"] if not c["ok"]], ["GPU 연산"])
         predict.assert_not_called()
 
+    def test_r3_only_is_explicit_and_partial_installation_is_an_error(self):
+        torch = SimpleNamespace(__version__="test")
+        modules = dict.fromkeys(diag.PACKAGES, torch)
+        pair = SimpleNamespace(default_model=lambda: {
+            "cnn": {"phase6_checkpoint_sha256": "test"}, "pair_threshold": 0.4
+        })
+        fake = {"grain_annotation": SimpleNamespace(R3_DS_SHA256="test"), "r3_pair": pair}
+
+        def verify(path, expected):
+            if not path.is_file() or path.read_bytes() != b"valid":
+                raise RuntimeError("파일 확인 실패")
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(sys.modules, fake), \
+                patch.object(diag, "inspect_packages", return_value=modules), \
+                patch.object(diag, "check_cuda", return_value="test GPU"), \
+                patch.object(diag, "check_weights", side_effect=verify), \
+                patch.object(diag, "smoke_test", return_value="ok") as predict:
+            models = Path(tmp) / "cu-ds-model"
+            r3 = models / "checkpoints" / "r3-ds384.pt"
+            r3.parent.mkdir(parents=True)
+            r3.write_bytes(b"valid")
+            runner = Path(__file__)
+            result = diag.diagnose(runner, models, full=True, final_sha256="test")
+            self.assertEqual(result["state"], "ready", result)
+            self.assertEqual(result["optional_missing"], ["0.4.33 최종 학습 모델", "기본 DS"])
+            predict.assert_called_once_with(runner, r3)
+            alt = models.parent / "cu-0.4.33" / "cu-grain-0.4.33-final.pt"
+            alt.parent.mkdir()
+            for data in (None, b"wrong"):
+                if data:
+                    alt.write_bytes(data)
+                result = diag.diagnose(runner, models, final_sha256="test")
+                self.assertEqual(result["state"], "error")
+                self.assertEqual([c["name"] for c in result["checks"] if not c["ok"]], ["0.4.33 최종 학습 모델"])
+            alt.write_bytes(b"valid")
+            r3.unlink()
+            result = diag.diagnose(runner, models, final_sha256="test")
+            self.assertEqual(result["state"], "error")
+            self.assertEqual([c["name"] for c in result["checks"] if not c["ok"]], ["R3 가중치"])
+
     @unittest.skipUnless(os.environ.get("CU_TEST_R3") == "1", "requires the local 0.4.32 release and GPU")
     def test_packaged_r3(self):
         # Running twice also catches leaked PGM handles during temporary directory cleanup.

@@ -222,6 +222,14 @@ fn whole_flow_over_http() {
     // 픽셀 크기 한 번, 시편·분석 한 번.
     let r = ok(&srv.post("/api/pixel-size", r#"{"pixel_size_nm": 3.37}"#));
     assert_eq!(r.get("changed").and_then(Value::as_u64), Some(1));
+    let stale_input = Obj::new().put("input_key", s(&v, "input_key")).build();
+    for action in ["/api/images/clear", "/api/setup", "/api/pixel-size"] {
+        let blocked = srv.post_json(action, &stale_input);
+        assert_eq!(blocked.status, 409);
+        assert_eq!(error_code(&blocked), "input_changed");
+    }
+    let fresh = ok(&srv.get("/api/view"));
+    assert_eq!(fresh.get("images"), r.get("view").unwrap().get("images"));
     ok(&srv.post("/api/setup", r#"{"case":"case1","analysis":"joint"}"#));
     let v = ok(&srv.get("/api/view"));
     for c in v.get("conditions").and_then(Value::as_array).unwrap() {
@@ -266,14 +274,14 @@ fn whole_flow_over_http() {
         let rf = s(im, "ref");
         let voids = im.get("shape").and_then(|x| x.get("voids")).unwrap();
         let r = srv.get(&format!("/api/image?ref={rf}&kind=voids&max=256"));
-        // void를 찾은 이미지만 void 그림이 있다(검출 결과의 상태 auto·needs_confirm·not_found 모두 그림은 있다).
+        // 미판독은 결과가 없으므로 auto·needs_confirm 상태일 때만 void 그림이 있다.
         let expect = if voids.is_null() {
             409
         } else {
             match s(voids, "state") {
                 "auto" | "needs_confirm" => 200,
-                "computing" | "no_line" => 409,
-                _ => r.status,
+                "computing" | "no_line" | "not_found" => 409,
+                other => panic!("정의되지 않은 void 상태 {other}"),
             }
         };
         assert_eq!(r.status, expect, "{rf} {}", voids.to_json());
@@ -351,8 +359,19 @@ fn whole_flow_over_http() {
     assert_eq!(r.status, 409);
     settle(&srv);
     // 3 결과.
+    let before_settings = ok(&srv.get("/api/view"));
     srv.select_canny();
-    ok(&srv.post("/api/stage", r#"{"to":"results"}"#));
+    let stale = Obj::new().put("to", "results").put("roi_key", s(&before_settings, "roi_key")).build();
+    assert_eq!(srv.post_json("/api/stage", &stale).status, 409);
+    let ready = ok(&srv.get("/api/view"));
+    let groups = ready.get("references").unwrap().as_array().unwrap();
+    assert!(!groups.is_empty());
+    let bad = r#"{"to":"results","references":[{"id":"case1-joint","condition":"없는 조건"}]}"#;
+    assert_eq!(srv.post("/api/stage", bad).status, 400);
+    let references: Vec<_> = groups.iter().map(|g| Obj::new()
+        .put("id", s(g, "id")).put("condition","조건 B").build()).collect();
+    ok(&srv.post_json("/api/stage", &Obj::new().put("to","results")
+        .put("roi_key",s(&ready,"roi_key")).put("references", references).build()));
     let v = srv.wait_idle();
     assert_eq!(s(&v, "stage"), "results");
     assert_eq!(v.get("results_ready").and_then(Value::as_bool), Some(true));
@@ -365,6 +384,9 @@ fn whole_flow_over_http() {
         let parts = row.get("parts").and_then(Value::as_array).unwrap();
         let labels: Vec<&str> = parts.iter().map(|p| s(p, "label")).collect();
         assert_eq!(labels, vec!["위 pad", "아래 pad"]);
+        for part in parts {
+            assert_eq!(part.get("is_reference").and_then(Value::as_bool), Some(s(row, "name") == "조건 B"));
+        }
         assert!(row.get("bond").is_some_and(|b| !b.is_null()));
     }
     seen.insert("results".into(), res.clone());
@@ -406,10 +428,27 @@ fn whole_flow_over_http() {
     // 제목 확인과 내려받기 사이에 다른 창에서 제목을 바꾼 경우 잘못된 파일을 주지 않는다.
     let host = srv.addr.to_string();
     // 같은 제목이라도 이전 분석 화면에서는 현재 결과를 저장할 수 없다.
-    for path in ["/api/report.html", "/api/report.xlsx", "/api/results", "/api/intercept-review"] {
+    let reference = s(&any, "ref");
+    let picture = format!("/api/image?ref={reference}&kind=boundaries");
+    let sample = format!("/api/training/sample?ref={reference}&x=0&y=0&w=128&h=128");
+    for path in [
+        "/api/report.html", "/api/report.xlsx", "/api/results", "/api/intercept-review",
+        "/api/report/data?max=0", &picture, &sample,
+    ] {
         let stale = srv.raw("GET",path,&[("Host",&host), ("X-Session-Token",&srv.token), ("X-Result-Version","0")],&[]);
         assert_eq!(stale.status,409, "{path}");
     }
+    let current = v.get("result_version").unwrap().as_u64().unwrap().to_string();
+    for path in [&picture, &sample] {
+        let valid = srv.raw("GET", path, &[
+            ("Host", &host), ("X-Session-Token", &srv.token), ("X-Result-Version", &current)
+        ], &[]);
+        assert_eq!(valid.status, 200, "{path}");
+    }
+    let stale_plan = r#"{"case":"case1","method":"canny","value":62,"version":"0"}"#;
+    assert_eq!(srv.post("/api/settings/edge-sensitivity", stale_plan).status, 409);
+    let now = ok(&srv.get("/api/view"));
+    assert_eq!(now.get("result_version"), v.get("result_version"));
     assert_eq!(srv.post("/api/report/title",r#"{"version":"0","title":"이전 창"}"#).status,409);
     let report = |path: &str, title: &str| {
         srv.raw(
@@ -437,6 +476,8 @@ fn whole_flow_over_http() {
     let html = r.text();
     assert!(html.contains("시험 보고서"));
     assert!(html.contains("Canny 민감도 40"));
+    assert!(html.contains(&format!("결과 기록 {current}")));
+    assert!(html.contains("기준 조건: 조건 B"));
     for gone in ["가림 기록", "수동 비교", "확정 후 변경", "합격 설정"] {
         assert!(!html.contains(gone), "보고서에 '{gone}'이 남아 있습니다");
     }

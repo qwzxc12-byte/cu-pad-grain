@@ -386,7 +386,7 @@ fn summary(ctx: &Ctx<'_, '_>, out: &mut String) {
         out.push_str("</tbody></table></div>\n");
     }
 
-    // 조건 비교 문장(조건이 둘 이상인 묶음만). 기준은 묶음마다 첫 조건.
+    // 조건 비교 문장(조건이 둘 이상인 묶음만).
     let mut items: Vec<String> = Vec::new();
     for g in &p.compare.groups {
         if g.comparisons.is_empty() {
@@ -438,7 +438,7 @@ fn summary(ctx: &Ctx<'_, '_>, out: &mut String) {
     }
     if !items.is_empty() {
         out.push_str(
-            "<h3>조건 비교</h3>\n<p class=\"desc\">차이는 '조건 − 기준'이며, 기준은 묶음마다 첫 조건입니다.</p>\n<ul class=\"lead\">",
+            "<h3>조건 비교</h3>\n<p class=\"desc\">차이는 비교 조건에서 같은 CASE·부위의 기준 조건을 뺀 값입니다.</p>\n<ul class=\"lead\">",
         );
         for i in &items {
             out.push_str(i);

@@ -1,10 +1,12 @@
 import { h, uid } from "../../lib/dom.js";
 import { errorText } from "../../lib/api.js";
+import { downloadReview } from "../results/review.js";
+import { resultHeaders } from "./images.js";
 
 const cases = [["case1", "CASE 1"], ["case2", "CASE 2"]];
 
 function selected(config, key) {
-    return { case: key, method: config.methods[key], contrast: config.contrasts[key], value: config.cases[key],
+    return { case: key, method: config.methods[key], contrast: config.contrasts?.[key], value: config.cases?.[key],
         checkpoint: config.checkpoints?.[key] || "", weak_profile: !!config.weak_profiles?.[key] };
 }
 
@@ -13,8 +15,10 @@ function changed(config, draft) {
     return !!draft.file || Object.keys(saved).some(key => draft[key] !== saved[key]);
 }
 
-export function saveBoundaryPlan(api, draft) {
+export function saveBoundaryPlan(api, draft, view) {
     const { file, ...plan } = draft;
+    if (view?.stage === "results") plan.version = String(view.result_version);
+    if (view?.roi_key) plan.roi_key = view.roi_key;
     if (!file) return api.post("/api/settings/edge-sensitivity", plan);
     return api.postBytes("/api/settings/edge-sensitivity/file", file, {
         headers: { "X-Boundary-Plan": encodeURIComponent(JSON.stringify(plan)) }
@@ -23,6 +27,19 @@ export function saveBoundaryPlan(api, draft) {
 
 export const DEFAULT_R3 = "r3-ds384.pt";
 export const FINAL_CU = "cu-grain-0.4.33-final.pt";
+
+// 실제로 적용되는 설정만 보여 준다. 영역 쌍 방식은 민감도 슬라이더를 쓰지 않는다.
+export function boundaryDescription(config, key, draft = selected(config, key)) {
+    const {method, checkpoint, file, contrast, value, weak_profile} = draft;
+    const detector = config.choices?.find(c => c.value === method)?.label || method;
+    const model = file?.name || (checkpoint && checkpointLabel(checkpoint));
+    if (method === "r3_ds_pair") {
+        const rule = checkpoint === FINAL_CU && !file ? "영상별 경계 모델 선택" : "영역 쌍 병합 0.40";
+        return [model || "가중치 선택 필요", rule].join(" · ");
+    }
+    const profile = config.contrast_choices?.find(c => c.value === contrast)?.label;
+    return [detector, model, "민감도 " + value, profile, weak_profile && "약경계 실험 설정"].filter(Boolean).join(" · ");
+}
 
 // 한 배포 가중치가 손상돼도 다른 파일이나 직접 가져온 모델은 따로 확인한다.
 export function checkpointIssue(key, status = document.getElementById("ai-diagnostics")?.dataset || {}) {
@@ -65,7 +82,8 @@ function settingsFields(ui, config, key, onEdit = () => {}) {
     const initial = selected(config, key);
     const hint = h("p", { id: uid("method-help"), class: "ui-field-hint", role: "status" });
     const method = ui.select({
-        label: "경계 검출 방법", options: config.choices, value: initial.method,
+        label: "경계 검출 방법", options: config.choices.map(option => option.value === "ds_unet_initial"
+            ? {...option, label: option.label + " (정확도 미검증)"} : option), value: initial.method,
         onChange(value) {
             const active = checkpoint.get();
             if (active) remembered.set(currentMethod, active);
@@ -172,7 +190,9 @@ function settingsFields(ui, config, key, onEdit = () => {}) {
             field.setError(message);
             field.select.focus();
         },
-        values: () => ({ case: key, method: method.get(), contrast: contrast.get(), value: slider.get(),
+        values: () => ({ case: key, method: method.get(),
+            contrast: method.get() === "r3_ds_pair" ? initial.contrast : contrast.get(),
+            value: method.get() === "r3_ds_pair" ? initial.value : slider.get(),
             checkpoint: !modelFields.hidden && checkpoint.get() !== pending ? checkpoint.get() : "",
             file: !modelFields.hidden && checkpoint.get() === pending ? pickedByMethod.get(currentMethod) : null,
             weak_profile: method.get() === "r3_ds_pair" ? initial.weak_profile : method.get().startsWith("ds_") && profile.get() === "weak" }),
@@ -206,9 +226,7 @@ export function analysisPlan(ctx, onEdit) {
                 const row=rows.get(key);
                 if(!row||row.el.hidden)continue;
                 const d=row.fields.values();
-                const checkpoint=d.file?.name || (d.checkpoint?checkpointLabel(d.checkpoint):"");
-                const method=config.choices.find(v=>v.value===d.method)?.label || d.method;
-                const desc=[name,checkpoint||method,checkpoint?method:"민감도 "+d.value];
+                const desc=[name, boundaryDescription(config, key, d)];
                 if(changed(config,d))desc.push("적용 전");
                 status.appendChild(h("div",{text:desc.join(" · ")}));
                 if (d.method==="r3_ds_pair"&&!d.file&&!d.checkpoint)detail.open=true;
@@ -218,7 +236,7 @@ export function analysisPlan(ctx, onEdit) {
             for (const { fields } of rows.values()) {
                 const draft = fields.values();
                 if (!Number.isFinite(config?.cases[draft.case])) continue;
-                if (draft.method === "r3_ds_pair" && !draft.file &&
+                if (["r3_ds_pair","ds_checkpoint"].includes(draft.method) && !draft.file &&
                     (!draft.checkpoint || !config.checkpoint_files?.includes(draft.checkpoint))) {
                     detail.open=true;
                     fields.showError("사용할 가중치 파일을 확인하거나 다른 경계 검출 방법을 선택하세요.");
@@ -244,7 +262,7 @@ export function analysisPlan(ctx, onEdit) {
                     continue;
                 }
                 const fields = settingsFields(ctx.ui, config, key, onEdit);
-                const box = h("fieldset", { class: "roi-plan-case" }, h("legend", { text: name }), fields.el);
+                const box = h("fieldset", { class: "roi-plan-case", "data-case":key }, h("legend", { text: name }), fields.el);
                 if (row) row.el.replaceWith(box);
                 else if (key === "case1") list.prepend(box);
                 else list.append(box);
@@ -271,10 +289,24 @@ export function sensitivityControls(ctx) {
         if (!Number.isFinite(current)) return;
         const results = view.stage === "results";
         const fields = settingsFields(ui, config, key);
+        const reviewed = (view.images || []).filter(im => im.case === key)
+            .reduce((n, im) => n + (im.review_count || 0), 0);
+        const saveReview = ui.button("대조 기록 JSON 저장", async () => {
+            saveReview.disabled = true;
+            try {
+                const data = await api.get("/api/intercept-review", {headers:resultHeaders(view.result_version)});
+                downloadReview(view.result_version, data);
+            } catch (err) { ui.toast.error(err); }
+            finally { saveReview.disabled = false; }
+        });
         let saving = false;
         await ui.dialog.open({
             title: name + " 경계 검출 설정",
-            body: [fields.el, h("p", { class: "ui-muted", text: results
+            body: [fields.el, ...(results && reviewed ? [ui.notice({
+                tone:"warn", title:"이 CASE에 수동 대조 "+reviewed+"건이 있습니다",
+                body:"설정을 바꾸면 새 분석과 맞지 않는 대조는 통계와 보고서에서 빠집니다. 상세 기록은 JSON으로 남길 수 있습니다.",
+                actions:[saveReview]
+            })] : []), h("p", { class: "ui-muted", text: results
                 ? "이 CASE의 분석 대상 이미지를 모두 다시 계산합니다."
                 : "이 CASE의 모든 조건에 적용합니다. [분석 시작]을 누르면 선택한 값으로 계산합니다." })],
             actions: [{ label: "취소", value: false, kind: "quiet" },
@@ -284,15 +316,18 @@ export function sensitivityControls(ctx) {
                 if (saving) return false;
                 const draft = fields.values();
                 if (!apply || !changed(config, draft)) return true;
+                if (["r3_ds_pair","ds_checkpoint"].includes(draft.method) && !draft.file &&
+                    !config.checkpoint_files?.includes(draft.checkpoint)) return "사용할 가중치 파일을 선택하세요.";
                 const issue = boundaryIssue(draft);
                 if (issue) return issue;
                 saving = true;
                 fields.setDisabled(true);
                 try {
-                    const r = await saveBoundaryPlan(api, draft);
+                    const r = await saveBoundaryPlan(api, draft, view);
                     store.set(r.view);
                     return true;
                 } catch (err) {
+                    if (err.status === 409) await store.refresh().catch(() => {});
                     return errorText(err);
                 } finally {
                     saving = false;
@@ -312,13 +347,8 @@ export function sensitivityControls(ctx) {
                 if (!button.hidden) {
                     const name = key === "case1" ? "CASE 1" : "CASE 2";
                     const config = view.edge_sensitivity;
-                    const choice = config.choices.find((option) => option.value === config.methods[key]);
-                    const profile = config.contrast_choices.find((option) => option.value === config.contrasts[key]);
-                    const pair = config.methods[key] === "r3_ds_pair";
-                    const model = config.checkpoints?.[key]
-                        ? " (" + checkpointLabel(config.checkpoints[key]) + ")" : "";
-                    button.title = "결정립 명암 대비 · " + (pair ? "기본 CLAHE" : profile.label);
-                    button.querySelector("span").textContent = name + " · " + choice.label + model + (pair ? "" : " 민감도 " + value);
+                    button.title = name + " 경계 검출 설정 변경";
+                    button.querySelector("span").textContent = name + " · " + boundaryDescription(config, key);
                 }
             }
         }

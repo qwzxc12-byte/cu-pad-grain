@@ -70,8 +70,13 @@ pub(super) fn check_cli() -> SessionResult<()> {
             println!("[{mark}] {name} · {detail}");
         }
     }
+    if let Some(missing) = report.get("optional_missing").and_then(Value::as_array) {
+        for name in missing.iter().filter_map(Value::as_str) {
+            println!("[선택 모델 없음] {name}");
+        }
+    }
     if report.get("state").and_then(Value::as_str) == Some("ready") {
-        println!("준비 완료 · R3 GPU 분석과 기본 DS 추론을 확인했습니다.");
+        println!("준비 완료 · R3 GPU 분석을 확인했습니다. 선택 모델은 위의 검사 내역을 확인하세요.");
         Ok(())
     } else {
         Err(SessionError::not_ready("위의 실패 항목을 해결한 뒤 다시 진단하세요."))

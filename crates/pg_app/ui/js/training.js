@@ -2,6 +2,7 @@ import { createApi, readToken, errorText, saveBlob } from "./lib/api.js";
 import { h } from "./lib/dom.js";
 import { framedBlob } from "./screens/results/grain-edits.js";
 import { openGrainEditor } from "./screens/results/grain-editor.js";
+import { imageNames } from "./screens/shared/images.js";
 import { readReviewedSamples, conflict, validateSamples } from "./screens/results/reviewed-sample.js";
 import { checkpointIssue, checkpointLabel, FINAL_CU } from "./screens/shared/edge-sensitivity.js";
 import { mountEvaluation } from "./evaluation.js";
@@ -38,7 +39,7 @@ let job = {state:"connecting"};
 let initialized = false;
 let submitting = false;
 let pendingOpen = "";
-let shownResult = "";
+let shownResult = null, savingModel = false;
 let images = [];
 let timer;
 let pollController;
@@ -58,6 +59,13 @@ function selectionNote(id) {
     if (checkpoint === "r3-ds384.pt") return "R3 DS 영역 쌍 병합(0.40 고정) 후 1·3·6·12화소 거리의 경계 보정 전후를 검증합니다."+goal;
     if (checkpoint?.startsWith("local/")) return "가중치를 확인한 뒤 호환 R3 DS는 영역 쌍 병합, 그 외에는 S5로 검증합니다."+goal;
     return (model === "local-unet" ? "처음부터 학습한 U-Net을" : "학습한 모델을")+" S5로 검증합니다."+goal;
+}
+
+function trainingIssue(id) {
+    if (el(id).value === "ds-unet" && job.legacy_ds === false)
+        return "기존 DS 가중치가 없습니다. 시작 가중치에서 다른 모델을 선택하거나 cu-ds-model 폴더의 DS.pt와 best-head.pt를 확인하세요.";
+    if (el(id).selectedOptions[0]?.disabled) return "선택한 가중치를 찾을 수 없습니다. 사용할 모델을 다시 선택하세요.";
+    return checkpointIssue(modelRequest(id).checkpoint);
 }
 
 async function refreshCheckpoints() {
@@ -83,7 +91,7 @@ async function refreshCheckpoints() {
         }
         loadedCatalog = true;
         el("checkpoint-status").textContent = files.includes(FINAL_CU) ? "" :
-            "0.4.33 최종 모델을 찾지 못했습니다. 배포 ZIP의 cu-0.4.33 폴더를 확인하세요.";
+            "선택 모델 0.4.33이 없습니다. 0.4.33에서 시작하려면 실행 파일 옆의 cu-0.4.33 폴더를 확인하세요.";
     } catch (error) {
         el("checkpoint-status").textContent = "가중치 목록을 읽지 못했습니다. "+errorText(error);
     }
@@ -91,7 +99,7 @@ async function refreshCheckpoints() {
 }
 
 const listOf = split => [...samples.values()].filter(sample => sample.split === split);
-const diesOf = list => new Set(list.map(sample => sample.die));
+const diesOf = list => new Set(list.map(sample => sample.die.normalize("NFKC").trim().toLowerCase()));
 const sourceOf = sample => sample.source === "synthetic" ? "synthetic" : "real";
 const trainingKinds = () => new Set([...samples.values()].map(sourceOf));
 
@@ -236,8 +244,6 @@ function render() {
     renderList("train");
     renderList("tune");
     renderList("test");
-    const publicCount = Math.min(769, 2*listOf("train").length);
-    el("public-patch-count").textContent = publicCount ? "769개 중 회차마다 "+publicCount+"개를 추가합니다. " : "";
     el("split-summary").textContent = (samples.size?(trainingKinds().has("synthetic")?"합성 연습 · ":"실측 · "):"")+Object.keys(splitNames).map(k=>splitNames[k]+" "+listOf(k).length+"개").join(" · ");
     el("bundle-note").textContent = samples.size && ["train","tune","test"].every(k=>listOf(k).length)
         ? "세 분할을 포함한 ZIP으로 저장할 수 있습니다."
@@ -257,13 +263,20 @@ function render() {
     el("bundle-saved").hidden=!requestedSet;
     if(samples.size && !sameSet(storedSet)) el("bundle-note").textContent+=" 현재 구성은 아직 저장을 확인하지 않았습니다.";
     for (const id of ["w-model", "architecture"]) {
+        const legacy = el(id).querySelector('option[value="ds-unet"]');
+        legacy.disabled = job.legacy_ds === false;
+        legacy.textContent = legacy.disabled ? "기존 DS U-Net · 가중치 없음" : "기존 DS U-Net · 기본 전이학습";
         const input = el(id+"-public");
         const enabled = job.public_cu && modelRequest(id).model === "ds-unet";
         el(id+"-public-row").hidden = !enabled;
         if (!enabled) input.checked = false;
         input.disabled = !enabled || submitting || job.state === "running";
-        el(id+"-note").textContent = checkpointIssue(modelRequest(id).checkpoint) || selectionNote(id);
+        el(id+"-note").textContent = trainingIssue(id) || selectionNote(id);
     }
+    const publicCount = 2*listOf("train").length;
+    el("public-patch-count").textContent = el("w-model-public").checked
+        ? "회차마다 최대 "+publicCount+"개를 추가합니다. "
+        : "선택하지 않아 보조 패치를 추가하지 않습니다. ";
     renderJob();
     renderResult();
     updateAdvancedForm();
@@ -282,7 +295,7 @@ function renderJob() {
     const running = job.state === "running";
     const log = job.log || "";
     el("w-model").disabled = submitting || running;
-    const missingModel = checkpointIssue(modelRequest("w-model").checkpoint);
+    const missingModel = trainingIssue("w-model");
     el("start").disabled = !!missingModel || evaluating || checkingEnvironment || gpuUnavailable || importing || submitting || running || !ready() || job.state === "connecting" || !el("w-epochs").validity.valid || el("w-model").selectedOptions[0]?.disabled;
     el("start").textContent = running ? "학습 진행 중…" : evaluating ? "최종 평가 진행 중…" : checkingEnvironment ? "AI 환경 진단 중…" : "GPU 학습 시작";
     el("start-why").textContent = job.state === "connecting" ? (job.error || "서버에 연결하는 중입니다.")
@@ -392,7 +405,7 @@ function renderSizes(result, rows, percent) {
 function renderResult() {
     const result = job.state === "done" ? job.result : null;
     el("directory").textContent = job.dir || "";
-    el("model").disabled = !result;
+    el("model").disabled = !result || savingModel;
     el("eval-from-training").hidden = !result?.checkpoint_architecture;
     const id = result ? job.id : "";
     if (shownResult === id) return;
@@ -403,10 +416,18 @@ function renderResult() {
         image.removeAttribute("src");
     }
     el("result-figure").hidden = true;
-    if (!result) return;
-    const validation = result.validation;
+    el("result-table").hidden = true;
+    el("result-rows").replaceChildren();
+    el("epoch-rows").replaceChildren();
     el("epoch-note").hidden = true;
     el("validation-sizes").hidden = true;
+    for (const field of ["verdict","result-note","ecd-note","model-status","model-fingerprint"]) el(field).textContent = "";
+    if (!result) {
+        el("verdict").textContent = job.state==="connecting" ? "학습 상태를 다시 확인하고 있습니다." : "완료한 학습 결과가 없습니다.";
+        return;
+    }
+    el("model-fingerprint").textContent = "학습 기록 "+id+(result.model_sha256 ? " · 저장 모델 SHA-256 "+result.model_sha256 : "");
+    const validation = result.validation;
     el("result-table").hidden = el("result-figure").hidden = !validation;
     if (!validation) {
         el("verdict").textContent = "검증 데이터 없이 학습했습니다. 점수를 보려면 3단계에서 검증 데이터를 만들고 다시 학습하세요.";
@@ -424,7 +445,7 @@ function renderResult() {
     const startName = job.checkpoint ? checkpointLabel(job.checkpoint) :
         pair ? "R3 DS" : result.checkpoint || result.architecture;
     const rows = [["Canny 40", canny, ""], ["학습 전 "+startName+cutoff(validation.before_threshold), before, ""],
-        ["학습 후 "+(pair ? "R3 DS" : result.architecture)+cutoff(validation.threshold), trained, "is-trained"]].filter(row => row[1]);
+        ["학습 후 "+(job.checkpoint ? startName+" 기반" : result.architecture)+cutoff(validation.threshold), trained, "is-trained"]].filter(row => row[1]);
     el("result-rows").replaceChildren(...rows.map(([name, m, cls]) => h("tr", {class:cls}, h("th", {scope:"row", text:name}),
         ...[percent(m.count_error), percent(m.size_error), m.ecd_measured == null ? "—" : m.ecd_measured+" / "+m.images, m.no_detection ?? "—", score(m.instance_f1_50), score(m.final_f1), score(m.final_weak_recall)].map(text => h("td", {text})))));
     renderSizes(result, rows, percent);
@@ -445,7 +466,7 @@ function renderResult() {
         + (["public-cu-0.4.32", "public-cu-0.4.33"].includes(result.existing_dataset?.version) ?
            " 공개 구리 패치 "+result.existing_dataset.draws_per_epoch+"개를 매 epoch 훈련에만 추가했습니다." : "")
         + (validation.dies < 2 ? " 검증 Die가 1개뿐이라 점수가 크게 흔들릴 수 있습니다." : "")
-        + " 회사 적용 여부는 최종 평가 Die에서 배포 폴더의 R3-회사학습.md에 따라 점검하세요."
+        + " 적용 여부는 학습과 검증에 쓰지 않은 최종 평가 Die에서 확인하세요."
         + (result.starting_checkpoint_sha256 ? " 시작 가중치 SHA-256 "+result.starting_checkpoint_sha256 : "");
     const panels = validation.overlay || [];
     el("figure-captions").style.gridTemplateColumns = "repeat("+Math.max(1,panels.length)+",1fr)";
@@ -473,7 +494,7 @@ async function startTraining(header, files, errorBox) {
         await api.postBytes("/api/learning/start", body);
         submitting = false;
         await refresh();
-        go(4);
+        go(job.state === "done" ? 5 : 4);
     } catch (error) { showError(errorBox, error); }
     finally { submitting = false; render(); }
 }
@@ -493,9 +514,10 @@ async function refresh() {
             if (job.state === "running") step = 4;
             initialized = true;
         }
+        if (step === 5 && job.state !== "done") { go(reachable(4) ? 4 : 1); return; }
         if (previous === "running" && job.state === "done" && step === 4) { go(5); return; }
     } catch (e) {
-        if (!controller.signal.aborted) job = {state:"connecting", error:errorText(e)};
+        if (!controller.signal.aborted) job = {state:"connecting", public_cu:job.public_cu, legacy_ds:job.legacy_ds, error:errorText(e)};
     } finally {
         if (!controller.signal.aborted) {
             render();
@@ -513,20 +535,33 @@ function updateAdvancedForm() {
     el("manifest-fields").hidden = source !== "manifest";
     el("example-note").hidden = source !== "example";
     el("start-advanced").textContent = evaluating ? "최종 평가 진행 중…" : checkingEnvironment ? "AI 환경 진단 중…" : "이 자료로 GPU 학습 시작";
-    el("start-advanced").disabled = !!checkpointIssue(modelRequest("architecture").checkpoint) || evaluating || checkingEnvironment || gpuUnavailable || busy || !filled || job.state === "connecting" || !el("epochs").validity.valid || el("architecture").selectedOptions[0]?.disabled;
+    el("start-advanced").disabled = !!trainingIssue("architecture") || evaluating || checkingEnvironment || gpuUnavailable || busy || !filled || job.state === "connecting" || !el("epochs").validity.valid;
 }
 
+let imageRequest = 0;
 async function refreshImages() {
+    const request = ++imageRequest;
     try {
         const view = await api.get("/api/view");
-        images = view.stage === "results" ? (view.images || []).filter(im => im.analysis_state?.state === "done") : [];
+        if (request !== imageRequest) return;
+        const pending = view.stage === "results" && !view.results_ready;
+        const names = imageNames(view.images || []);
+        images = view.stage === "results" && view.results_ready ? (view.images || [])
+            .filter(im => im.analysis_state?.state === "done")
+            .map(im => ({ ...im, resultVersion: view.result_version, displayName:
+                [names.get(im.ref), im.condition_name, im.die_id && "Die " + im.die_id].filter(Boolean).join(" · ") })) : [];
         const select = el("images"), current = select.value;
-        select.replaceChildren(...images.map(im => new Option(im.file_name, im.ref)));
+        select.replaceChildren(...images.map(im => new Option(im.displayName, im.ref)));
         if (images.some(im => im.ref === current)) select.value = current;
         el("label-tools").hidden = !images.length;
         el("label-note").textContent = images.length ? "교정한 경계를 학습 샘플 ZIP으로 저장할 수 있습니다."
-            : "이 세션에 분석이 완료된 이미지가 없습니다.";
-    } catch (e) { el("label-note").textContent = errorText(e); }
+            : pending ? "분석 중입니다. 완료 후 목록을 새로 고치세요." : "이 세션에 분석이 완료된 이미지가 없습니다.";
+    } catch (e) {
+        if (request !== imageRequest) return;
+        images = [];
+        el("label-tools").hidden = true;
+        el("label-note").textContent = errorText(e);
+    }
 }
 
 for (const button of el("steps").querySelectorAll("button")) button.addEventListener("click", () => go(Number(button.dataset.step)));
@@ -590,8 +625,17 @@ el("training-form").addEventListener("submit", async event => {
     finally { submitting = false; render(); }
 });
 el("model").addEventListener("click", async () => {
-    try { await api.download("/api/learning/model?id="+encodeURIComponent(job.id), "unet.pt"); }
-    catch (error) { el("result-status").textContent = errorText(error); }
+    if (savingModel || job.state!=="done" || !job.id) return;
+    const id=job.id, name="Cu-grain-"+id+".pt";
+    const status=el("model-status");
+    savingModel=true;
+    el("model").disabled=true;
+    status.textContent="학습 모델을 준비하고 있습니다.";
+    try {
+        await api.download("/api/learning/model?id="+encodeURIComponent(id),name);
+        if(shownResult===id)status.textContent=name+" 다운로드를 요청했습니다. 파일이 저장됐는지 확인하세요.";
+    } catch (error) { if(shownResult===id)status.textContent=errorText(error); }
+    finally { savingModel=false; el("model").disabled=job.state!=="done" || !job.result; }
 });
 el("bundle-saved").addEventListener("click",()=>{
     if(!sameSet(requestedSet))return;
@@ -622,10 +666,14 @@ el("bundle").addEventListener("click", async () => {
 });
 el("edit").addEventListener("click", () => {
     const im = images.find(item => item.ref === el("images").value);
-    if (im) openGrainEditor(api, im, collectSample, {conflict:editorConflict});
+    if (im) openGrainEditor(api, im, collectSample, {
+        conflict:editorConflict, resultVersion:im.resultVersion, displayName:im.displayName
+    });
 });
+el("refresh-images").addEventListener("click", refreshImages);
 window.addEventListener("focus", refreshImages);
 for (const id of ["w-model", "architecture"]) el(id).addEventListener("change", () => { el(id).dataset.chosen = "1"; render(); });
+el("w-model-public").addEventListener("change",render);
 window.addEventListener("focus", refreshCheckpoints);
 window.addEventListener("pagehide", () => { clearTimeout(timer); pollController?.abort(); });
 window.addEventListener("pageshow", event => { if (event.persisted) refresh(); });

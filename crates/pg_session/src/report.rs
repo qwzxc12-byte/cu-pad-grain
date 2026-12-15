@@ -219,6 +219,9 @@ fn review_note(e: &ImageEntry, bond_missing: bool) -> String {
     if bond_missing {
         out.push(BOND_MISSING_NOTE.to_string());
     }
+    if e.void_slot().is_some() && e.current_voids().is_none() {
+        out.push("void 미산출 · 접합 부위를 판독하지 못함".to_string());
+    }
     for f in &e.flags {
         if e.flag_unresolved(f) {
             out.push(format!("{}: 확인 안 함", f.code.label()));
@@ -577,7 +580,11 @@ pub(crate) fn report_input(s: &Session, max_side: usize, tz: Option<i32>) -> Ses
             Obj::new()
                 .put("title", s.report_title())
                 .put("author", "")
-                .put("memo", s.review_summary().0)
+                .put("memo", [
+                    format!("결과 기록 {}", s.result_version),
+                    s.change_summary(),
+                    s.review_summary().0,
+                ].into_iter().filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n"))
                 .put("created_at", now.as_str())
                 .put("program_version", s.program_version.as_str())
                 .build(),

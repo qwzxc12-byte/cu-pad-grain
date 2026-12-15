@@ -48,7 +48,7 @@ mountDiagnostics(api);
 // ── 머리 ──
 setVersion(readVersion());
 function setVersion(v) {
-    els.version.textContent = v ? "v" + v + " · R3 검토판" : "";
+    els.version.textContent = v ? "v" + v : "";
 }
 
 const steps = stepIndicator({ onSelect: (id) => go(id), onBack: (id) => go(id, { back: true }) });
@@ -315,7 +315,7 @@ els.help.addEventListener("click", () => {
 els.quit.addEventListener("click", async () => {
     const ok = await dialog.confirm({
         title: "프로그램을 끝낼까요?",
-        message: "올린 이미지와 결과가 모두 사라집니다. 보고서를 저장했는지 확인하세요.",
+        message: "올린 이미지와 결과가 모두 사라집니다. "+(store.get()?.review_count ? "보고서와 대조 기록 JSON을" : "보고서를")+" 저장했는지 확인하세요.",
         okText: "끝내기", cancelText: "계속 쓰기", danger: true
     });
     if (!ok) return;

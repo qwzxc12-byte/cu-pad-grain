@@ -1,6 +1,6 @@
 //! 결과: pg_compare에 넣을 이미지별 결과와, 화면의 결과 표(조건별·이미지별).
 //!
-//! 조건이 여럿이면 차이 통계의 기준은 묶음마다 첫 조건(조건 순서)으로 자동으로 정한다.
+//! 기준은 ROI에서 고른 조건이다. 미지정 시 묶음마다 이름순 첫 조건을 쓴다.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -138,16 +138,16 @@ pub(crate) fn compare_inputs(s: &Session) -> (Vec<DieResult>, Vec<PairResult>, C
             pairs.push(pr);
         }
     }
-    // 기준: 묶음마다 첫 조건.
+    // 화면과 보고서, 수동 대조가 같은 기준과 같은 부호를 쓰도록 한 곳에서 정한다.
     let groups = group_conditions(s, &dies);
     let group_references: Vec<(GroupKey, String)> = groups
         .iter()
-        .filter_map(|(k, conds)| conds.first().map(|c| (*k, c.clone())))
+        .filter_map(|(k, conds)| s.reference_for(k.case, k.position, conds).map(|c| (*k, c)))
         .collect();
     let bond_references: Vec<(pg_compare::Case, String)> = groups
         .iter()
         .filter(|(k, _)| k.position == Position::Upper)
-        .filter_map(|(k, conds)| conds.first().map(|c| (k.case, c.clone())))
+        .filter_map(|(k, conds)| s.reference_for(k.case, k.position, conds).map(|c| (k.case, c)))
         .collect();
     let opts = CompareOptions {
         condition_order: s.conditions.iter().map(|c| c.name.clone()).collect(),
@@ -441,6 +441,7 @@ fn image_result_json(s: &Session, e: &ImageEntry) -> Value {
     Obj::new()
         .put("ref", e.id.as_str())
         .put("file_name", e.path.file.as_str())
+        .put("review_count", s.review_notes(e).len())
         .put("die_id", s.die_ids.get(&e.id).map(String::as_str))
         .put("path", e.path.display())
         .put(
@@ -657,8 +658,8 @@ fn condition_row(
                             .put("manual", lc.manual)
                             .build(),
                     )
-                    .put("void_count", t.count)
-                    .put("pore_count", t.pore_count);
+                    .put("void_count", t.any_detected.then_some(t.count))
+                    .put("pore_count", t.any_detected.then_some(t.pore_count));
                 t.put(o).build()
             })
     } else {
@@ -700,6 +701,8 @@ pub(crate) fn results_view(s: &Session) -> SessionResult<Value> {
     let ready = s.is_idle();
     let mut o = Obj::new()
         .put("ready", ready)
+        .put("result_version", s.result_version)
+        .put("changes", s.change_summary())
         .put("edge_sensitivity", s.sensitivity_json())
         .put("title", s.report_title());
     if !ready {

@@ -100,6 +100,8 @@ pub struct Session {
     pub(crate) rules: Rules,
     pub(crate) report_title: String,
     pub(crate) result_version: u32,
+    pub(crate) references: BTreeMap<String, String>,
+    pub(crate) history: crate::plan::History,
     pub(crate) reviews: BTreeMap<(String, pg_compare::Position), crate::review::Review>,
     pub(crate) die_ids: BTreeMap<String, String>,
     manual_conditions: BTreeMap<String, String>,
@@ -185,6 +187,8 @@ impl Session {
             rules: Rules::default(),
             report_title: String::new(),
             result_version: 0,
+            references: BTreeMap::new(),
+            history: crate::plan::History::default(),
             reviews: BTreeMap::new(),
             die_ids: BTreeMap::new(),
             manual_conditions: BTreeMap::new(),
@@ -656,6 +660,10 @@ impl Session {
         self.require_stage(&[Stage::Collect], "이미지 지우기")?;
         let id = self.resolve_ref(r)?;
         self.images.remove(&id);
+        if self.images.is_empty() {
+            self.references.clear();
+            self.history = crate::plan::History::default();
+        }
         self.reviews.retain(|(r, _), _| *r != id);
         self.die_ids.remove(&id);
         self.manual_conditions.remove(&id);
@@ -669,6 +677,8 @@ impl Session {
         self.require_stage(&[Stage::Collect], "이미지 지우기")?;
         self.images.clear();
         self.reviews.clear();
+        self.references.clear();
+        self.history = crate::plan::History::default();
         self.die_ids.clear();
         self.manual_conditions.clear();
         self.report_title.clear();
@@ -740,7 +750,7 @@ impl Session {
         Ok(())
     }
 
-    /// '장비가 높이를 보정했는가'의 답을 넣는다(`None`이면 지운다). 사용자가 CASE 2로 고른 이미지 가운데 장비 정보에
+    /// '장비가 높이를 보정했는가'의 답을 넣는다(`None`이면 지운다). CASE 2 이미지 가운데 장비 정보에
     /// 읽을 수 있는 보정 기록이 없는 것에만 쓴다. `r`이 `None`이면 그런 이미지 모두에 같은 답을 넣는다.
     /// 돌려주는 값: 바꾼 이미지 수.
     pub fn set_device_answer(

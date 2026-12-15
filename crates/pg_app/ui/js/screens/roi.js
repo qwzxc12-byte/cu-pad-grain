@@ -8,7 +8,7 @@
 import { h, s, clear } from "../lib/dom.js";
 import { icon } from "../lib/icons.js";
 import { errorText } from "../lib/api.js";
-import { createImageCache, loadImage } from "./shared/images.js";
+import { createImageCache, imageNames, loadImage } from "./shared/images.js";
 import { openRoiTune } from "./shared/roi-tune.js";
 import { analysisPlan, boundaryIssue, saveBoundaryPlan } from "./shared/edge-sensitivity.js";
 
@@ -19,6 +19,7 @@ export const help = [
         items: [
             "작은 그림의 하늘색 선이 프로그램이 찾은 분석 영역(ROI)입니다. 분홍 선은 접합선, 주황·빨강은 void입니다.",
             "결정립 경계 분석 설정에서 CASE별 검출 방법, 명암 대비 보정, 민감도를 고른 뒤 [분석 시작]을 누릅니다.",
+            "같은 시편과 부위에 조건이 둘 이상이면 비교 기준을 고릅니다. 차이는 비교할 조건에서 기준을 뺀 값입니다. 위·아래 pad와 접합면은 같은 기준을 씁니다.",
             "'확인 필요' 표시가 있는 그림을 눌러 맞는지 보고, 맞으면 [완료]를 누릅니다.",
             "접합선이 '후보(확인 안 함)'이면, 맞을 때 [이 후보 그대로 사용](또는 Enter)을 누릅니다. 선은 움직이지 않습니다. 틀리면 선을 끌어 옮깁니다.",
             "ROI가 틀리면 꼭짓점을 끌거나 [ROI 다시 그리기]로 새로 그립니다. 접합선은 선을 끌어 옮깁니다.",
@@ -47,18 +48,39 @@ export async function mount(container, ctx) {
 
 export async function canLeave(){
     const state=S;
-    if(!state || state.starting)return true;
-    if(state.editRef) {
-        state.viewer?.flushEdits();
-        await state.writes.get(state.editRef);
-        if(state.saveErr){
-            state.ctx.ui.toast.info("저장 오류를 확인한 뒤 다시 시도하거나 수정을 버리세요.");
-            return false;
-        }
-    }
-    if(state.plan.changes(state.ctx.store.get().edge_sensitivity).length)
-        return state.ctx.ui.dialog.confirm({title:"적용 전 설정이 있습니다",message:"다른 단계로 이동하면 아직 적용하지 않은 모델 선택이 사라집니다.",okText:"선택을 버리고 이동"});
+    if(!state)return true;
+    if(state.starting)return state.ctx.store.get().stage === "results";
+    if(state.editRef && !await editsSaved(state))return false;
+    if(state.plan.changes(state.ctx.store.get().edge_sensitivity).length || referenceChanged(state))
+        return state.ctx.ui.dialog.confirm({title:"적용 전 설정이 있습니다",message:"다른 단계로 이동하면 아직 적용하지 않은 분석 설정과 비교 기준이 사라집니다.",okText:"선택을 버리고 이동"});
     return true;
+}
+
+// 목록·단계 이동 모두 마지막 키보드 입력과 저장 응답을 기다린다.
+async function editsSaved(state) {
+    const ref = state.editRef;
+    if (state.finishing || !ref) return false;
+    if (state.viewer?.isDrawingPolygon()) {
+        state.ctx.ui.toast.info("첫 점을 눌러 ROI를 닫거나 Esc로 그리기를 취소하세요.");
+        state.viewer.focus();
+        return false;
+    }
+    state.viewer?.flushEdits();
+    while (isPending(ref)) {
+        await state.writes.get(ref);
+        if (S !== state || state.editRef !== ref) return false;
+        state.viewer?.flushEdits();
+    }
+    if (state.saveErr?.ref === ref && !state.saveErr.changed) {
+        state.ctx.ui.toast.info("저장하지 못했습니다. 다시 시도하거나 저장된 값으로 돌아가세요.");
+        state.side?.querySelector(".ui-notice button")?.focus();
+        return false;
+    }
+    return S === state && ref === state.editRef;
+}
+
+async function returnToList() {
+    if (S && await editsSaved(S)) closeEdit();
 }
 
 export function unmount() {
@@ -75,9 +97,18 @@ export function unmount() {
 function build() {
     const { ui } = S.ctx;
     S.mainBtn = ui.button("분석 시작", () => startAnalysis(), { kind: "primary", size: "big", icon: "arrowRight" });
+    S.referenceBox = h("div", {class:"roi-reference", hidden:true});
+    S.referenceFields = [];
+    S.referenceDrafts = new Map();
     S.plan = analysisPlan(S.ctx, () => updateStartButton(S.ctx.store.get()));
     S.gpuHint=h("p",{class:"roi-gpu-hint",role:"status",hidden:true});
-    S.plan.el.append(h("div", { class: "roi-plan-actions" }, S.gpuHint,S.mainBtn));
+    S.showMethods = ui.button("검출 방법 선택", () => {
+        S.plan.el.querySelector("details").open = true;
+        const box = S.plan.el.querySelector('[data-case="'+S.issueCase+'"]') || S.plan.el.querySelector("fieldset:not([hidden])");
+        box?.querySelector("select")?.focus();
+    });
+    S.plan.el.append(S.referenceBox, h("div", {class:"roi-method-help"}, S.gpuHint,S.showMethods),
+        h("div", { class: "roi-plan-actions" }, S.mainBtn));
     const diag=document.getElementById("ai-diagnostics");
     const update=()=>{if(S)updateStartButton(S.ctx.store.get());};
     diag?.addEventListener("gpu-change",update);
@@ -94,6 +125,38 @@ function build() {
     S.root.append(S.head, S.lockBox, S.plan.el, S.gridBox, S.editBox);
 }
 
+function referenceChanged(state) {
+    return state.referenceFields.some(item => item.field.get() !== item.initial);
+}
+
+function paintReferences(groups) {
+    const state = S;
+    const key = JSON.stringify(groups);
+    if (state.referenceKey === key) return;
+    state.referenceKey = key;
+    state.referenceBox.hidden = !groups.length;
+    state.referenceBox.replaceChildren();
+    state.referenceFields = groups.map(({id, label, choices, selected}) => {
+        const initial = selected || choices[0];
+        const chosen = state.referenceDrafts.get(id) || initial;
+        const options = choices.map(name => ({value:name, label:name}));
+        const missing = !choices.includes(chosen);
+        if (missing) options.unshift({value:"", label:"이전 기준 없음 · 다시 선택"});
+        const field = state.ctx.ui.select({
+            label:label + " 기준 조건", options, value:missing ? "" : chosen,
+            onChange(value) {
+                state.referenceDrafts.set(id, value);
+                field.setError("");
+                updateStartButton(state.ctx.store.get());
+            }
+        });
+        if (missing) field.setError("기준 조건 "+chosen+"이 대상에서 빠졌습니다. 다른 기준을 선택하세요.");
+        state.referenceBox.append(field.el);
+        return {id, initial, field};
+    });
+    if (groups.length) state.referenceBox.append(h("p",{class:"ui-muted",text:"차이 = 비교 조건 − 기준 조건. 처음에는 이름순 첫 조건을 선택합니다."}));
+}
+
 function updateStartButton(view) {
     const next = view.next || {};
     const config=view.edge_sensitivity;
@@ -101,18 +164,22 @@ function updateStartButton(view) {
     const edits = S.plan.changes(config);
     const changed = edits.length>0;
     let issue = "";
+    S.issueCase = "";
     if (next.action!=="results" || changed) {
         for (const [key,method] of Object.entries(config?.methods||{})) {
             if (!Number.isFinite(config.cases?.[key])) continue;
             const draft = edits.find(e=>e.case===key) || {method, checkpoint:config.checkpoints?.[key]};
             issue = boundaryIssue(draft);
-            if (issue) break;
+            if (issue) { S.issueCase = key; break; }
         }
     }
     S.gpuHint.hidden = !issue;
     S.gpuHint.textContent = issue;
-    S.mainBtn.disabled = S.starting || next.can === false || !!issue;
-    S.mainBtn.querySelector("span").textContent = changed ? "선택한 설정으로 분석 시작" : next.label || "분석 시작";
+    S.showMethods.hidden = !issue || document.getElementById("ai-diagnostics")?.dataset.gpu === "checking";
+    S.showMethods.disabled = S.starting;
+    S.mainBtn.disabled = S.starting || next.can === false || !!issue || S.referenceFields.some(x => !x.field.get());
+    S.mainBtn.querySelector("span").textContent = changed ? "선택한 설정으로 분석 시작" :
+        next.action === "results" && referenceChanged(S) ? "선택한 기준으로 결과 보기" : next.label || "분석 시작";
 }
 
 function images(v) {
@@ -133,6 +200,7 @@ function paint(v) {
         }));
     }
     S.plan.el.hidden = !inRoi || !!S.editRef;
+    paintReferences(v.references || []);
     S.plan.update(v.edge_sensitivity);
     updateStartButton(v);
     paintSummary(v);
@@ -153,8 +221,9 @@ function paintSummary(v) {
     if (sm.excluded) parts.push("뺀 이미지 " + sm.excluded + "장");
     const none = v.stage === "roi" && (sm.total || 0) > 0 && !sm.analyzable;
     const hint = none ? " · 분석할 이미지가 없습니다. 뺀 이미지를 눌러 사유를 보고, 쓸 이미지는 [다시 넣기]를 누르세요."
-        : sm.to_check ? " · 확인 필요 그림을 눌러 보세요." : " · 모두 자동으로 찾았습니다.";
+        : sm.to_check ? " · 확인 필요 그림을 눌러 보세요." : " · 남은 확인 항목이 없습니다.";
     S.summary.appendChild(h("p", { class: "roi-count" }, h("strong", { text: parts.join(" · ") }), h("span", { class: "roi-count-hint", text: hint })));
+    if (v.review_count) S.summary.append(h("p", {class:"ui-muted", text:"보관 중인 수동 기록 "+v.review_count+"건 · ROI나 설정이 달라진 사진은 대조에서 빠지며 이전 기록은 결과 화면에서 JSON으로 저장할 수 있습니다."}));
     const p = v.progress || {};
     if (p.running) {
         S.summary.appendChild(h("p", { class: "roi-busy" }, h("span", { class: "ui-spinner", "aria-hidden": "true" }),
@@ -174,9 +243,10 @@ function legendLine(joint) {
 // ── 작은 그림 목록 ──
 function paintGrid(v, interactive) {
     const list = images(v);
-    const sig = JSON.stringify([interactive, list.map((im) => [im.ref, im.needs_check, im.excluded && im.excluded.reason, im.shape, (im.flags || []).map((f) => [f.code, f.resolved])])]);
+    const sig = JSON.stringify([interactive, list.map((im) => [im.ref, im.condition_name, im.die_id, im.px_w_nm, im.px_h_nm, im.scale_manual, im.needs_check, im.excluded && im.excluded.reason, im.shape, (im.flags || []).map((f) => [f.code, f.resolved])])]);
     if (sig === S.gridSig) return;
     S.gridSig = sig;
+    S.names = imageNames(list);
     clear(S.grid);
     if (!list.length) {
         S.grid.appendChild(h("p", { class: "ui-muted", text: "이미지가 없습니다. 1 입력에서 이미지를 넣어 주세요." }));
@@ -197,7 +267,7 @@ function card(im, interactive) {
     if (sh.voids && VOID_SHOWN.has(sh.voids.state) && im.included !== false) {
         const vi = h("img", { class: "roi-thumb-voids", alt: "" });
         fig.appendChild(vi);
-        S.cache.get("v:" + im.ref + ":" + sh.voids.state + ":" + (sh.voids.count || 0), im.ref, "voids", 256).then((u) => { if (u && vi.isConnected) vi.src = u; });
+        S.cache.get("v:" + im.ref + ":" + sh.voids.revision, im.ref, "voids", 256).then((u) => { if (u && vi.isConnected) vi.src = u; });
     }
     fig.appendChild(overlaySvg(im, W, H));
 
@@ -218,13 +288,13 @@ function card(im, interactive) {
         status.append(icon("check"), h("span", { text: "자동" }));
     }
     const caption = h("div", { class: "roi-card-cap" },
-        h("p", { class: "roi-card-name", text: im.file_name, title: im.path||im.file_name }),
+        h("p", { class: "roi-card-name", text: S.names.get(im.ref), title: im.path||im.file_name }),
         h("p", { class: "roi-card-cond", text: im.condition_name + (im.die_id ? " · Die "+im.die_id : "") }),
         im.px_w_nm&&im.px_h_nm ? h("p",{class:"roi-scale",text:Number(im.px_w_nm.toPrecision(5))+" × "+Number(im.px_h_nm.toPrecision(5))+" nm/px"+(im.scale_manual?" · 수동 입력":"")}) : null,
         status);
     const cls = ["roi-card", im.needs_check && !im.excluded && "is-check", im.excluded && "is-excluded"];
     if (!interactive) return h("div", { class: cls }, fig, caption);
-    const b = h("button", { type: "button", class: cls, title: "눌러서 크게 보고 고치기" }, fig, caption);
+    const b = h("button", { type: "button", class: cls, dataset:{ref:im.ref}, title: "눌러서 크게 보고 고치기" }, fig, caption);
     b.addEventListener("click", () => openEdit(im.ref));
     return b;
 }
@@ -267,6 +337,7 @@ async function openEdit(ref) {
     S.saveErr = null;
     S.voidKey = undefined; // 바탕 영상을 받은 뒤에 "" 로 바꾼다(그 전에는 void 겹침을 넣지 않는다)
     S.editRef = ref;
+    S.editKey = S.ctx.store.get().roi_key;
     const my = ++S.editToken;
     S.gridBox.hidden = true;
     S.plan.el.hidden = true;
@@ -276,9 +347,10 @@ async function openEdit(ref) {
     const host = h("div", { class: "roi-edit-view" });
     S.side = h("div", { class: "roi-edit-side" });
     S.sideSig = "";
+    S.backBtn = ui.button("목록으로", returnToList, { kind: "quiet", icon: "chevronLeft" });
     S.editBox.append(h("div", { class: "roi-edit-top" },
-        ui.button("목록으로", () => closeEdit(), { kind: "quiet", icon: "chevronLeft" }),
-        h("p", { class: "roi-edit-title" }, h("strong", { text: im.file_name }), h("span", { class: "ui-muted", text: "  " + im.condition_name }))),
+        S.backBtn,
+        h("p", { class: "roi-edit-title" }, h("strong", { text: S.names.get(ref) }), h("span", { class: "ui-muted", text: "  " + im.condition_name + (im.die_id ? " · Die " + im.die_id : "") }))),
         h("div", { class: "roi-edit-body" }, host, S.side));
     paintEditSide(S.ctx.store.get() || {});
 
@@ -289,16 +361,19 @@ async function openEdit(ref) {
     S.viewer = viewer;
     try {
         const b = await loadImage(api, ref, "base", 1600);
-        if (my !== S.editToken || !S) return;
+        if (!S || my !== S.editToken || viewer !== S.viewer) return;
         await viewer.setBase(b.blob, { ratio: b.ratio });
     } catch (err) {
         if (S && my === S.editToken) ui.toast.error(err);
         return;
     }
     if (!S || my !== S.editToken) return;
-    applyShapes(im, false);
+    const latest = findImage(ref);
+    if (!latest) return;
+    S.editKey = S.ctx.store.get().roi_key;
+    applyShapes(latest, false);
     S.voidKey = "";
-    await refreshVoidLayer(im);
+    await refreshVoidLayer(latest);
     if (S && S.viewer === viewer) viewer.focus();
 }
 
@@ -307,14 +382,20 @@ async function refreshVoidLayer(im) {
     if (!S || !S.viewer) return;
     const viewer = S.viewer;
     const vs = (im.shape || {}).voids;
-    const key = vs && VOID_SHOWN.has(vs.state) && im.included !== false ? vs.state + ":" + (vs.count || 0) + ":" + JSON.stringify((im.shape || {}).bond) : "";
+    const key = vs && VOID_SHOWN.has(vs.state) && im.included !== false ? vs.revision : "";
     if (key === S.voidKey) return;
     S.voidKey = key;
-    if (!key) { viewer.removeLayer("voids"); return; }
+    viewer.removeLayer("voids");
+    if (!key) return;
     try {
         const vb = await loadImage(S.ctx.api, im.ref, "voids", 1600);
         if (S && S.viewer === viewer && S.voidKey === key) await viewer.addLayer("voids", { src: vb.blob, label: "void", kind: "other", halo: false });
-    } catch (e) { /* void 그림이 없어도 고치기는 된다 */ }
+    } catch (e) {
+        if (S?.viewer === viewer && S.voidKey === key) {
+            S.voidKey = "";
+            S.ctx.ui.toast.warn("void 표시를 읽지 못했습니다. 목록에서 사진을 다시 여세요.");
+        }
+    }
 }
 
 /** 서버 값으로 ROI·접합선을 보기에 넣는다. keep = 되돌리기 기록을 남길지(고친 뒤 서버 답을 다시 넣을 때). */
@@ -378,14 +459,15 @@ function paintEditSide(v) {
     const busy = isPending(S.editRef) || S.finishing;
     if (busy) msgs.appendChild(h("p", { class: "roi-busy", role: "status" }, h("span", { class: "ui-spinner", "aria-hidden": "true" }), h("span", { text: "검토 반영 중" })));
     const err = S.saveErr && S.saveErr.ref === S.editRef ? S.saveErr : null;
+    S.backBtn.disabled = S.finishing;
+    const locked = S.finishing || !!(err && !err.changed);
+    if (S.viewer) S.viewer.el.inert = locked;
     if (err && err.changed) {
         msgs.appendChild(ui.notice({ tone: "warn", title: "접합선 후보가 바뀌어 다시 확인이 필요합니다", body: "지금 보이는 선이 새 후보입니다. 맞으면 [이 후보 그대로 사용]이나 [완료]를 누르세요." }));
     } else if (err && !busy) {
-        msgs.appendChild(ui.notice({ tone: "error", title: "저장하지 못했습니다", body: err.message, actions: [ui.button("다시 시도", () => retrySave(err)), ui.button("수정 버리고 저장된 값 사용", () => {
-            S.saveErr = null;
-            refreshShapes(im.ref, false);
-            paintEditSide(S.ctx.store.get());
-        })] }));
+        const actions = err.conflict ? [] : [ui.button("다시 시도", () => retrySave(err))];
+        actions.push(ui.button("수정 버리고 저장된 값 사용", () => discardSave(err)));
+        msgs.appendChild(ui.notice({ tone: "error", title: "저장하지 못했습니다", body: err.message, actions }));
     }
     if (im.excluded) {
         msgs.appendChild(ui.notice({ tone: "info", title: "분석에서 뺀 이미지입니다", body: im.excluded.reason || "" }));
@@ -401,8 +483,8 @@ function paintEditSide(v) {
             const vs = sh.voids;
             const t = vs.state === "computing" ? "void를 찾는 중입니다."
                 : vs.state === "no_line" ? "접합선이 없어 void를 찾지 못했습니다."
-                    : vs.state === "not_found" ? "void가 없습니다."
-                        : "void " + (vs.count || 0) + "개를 찾았습니다.";
+                    : vs.state === "not_found" ? "void 미산출 · " + (vs.reason || "접합 부위를 확인할 수 없습니다.")
+                        : "확정 void와 pore " + vs.count + "개" + (vs.suspected ? " · 의심 " + vs.suspected + "개" : "");
             msgs.appendChild(h("p", { class: "roi-edit-void", text: t }));
         }
     }
@@ -410,6 +492,7 @@ function paintEditSide(v) {
 
     if (inRoi) {
         const tools = h("div", { class: "roi-edit-tools" });
+        tools.inert = locked;
         if (!im.excluded) {
             const hasRoi = Array.isArray(sh.roi) && sh.roi.length >= 3;
             const howto = !joint ? "ROI 꼭짓점을 끌어 맞춥니다."
@@ -511,7 +594,7 @@ function act(path, body, reshape) {
     const st = S;
     const ref = body.ref;
     st.pending.set(ref, (st.pending.get(ref) || 0) + 1);
-    if (st.saveErr && st.saveErr.ref === ref) st.saveErr = null;
+    if (st.saveErr?.ref === ref && st.saveErr.changed) st.saveErr = null;
     const run = (st.writes.get(ref) || Promise.resolve()).then(() => send(st, path, body, reshape));
     st.writes.set(ref, run);
     paintEditSide(st.ctx.store.get() || {});
@@ -523,10 +606,17 @@ async function send(st, path, body, reshape) {
     const ref = body.ref;
     let r = null;
     let err = null;
-    try {
-        r = await api.post(path, body);
-    } catch (e) {
-        err = e;
+    // 앞선 저장이 실패하면 뒤따른 조작도 같은 순서로 재시도할 수 있게 보관한다.
+    const paused = st.saveErr?.ref === ref && !st.saveErr.changed;
+    if (paused) {
+        st.saveErr.following.push([path, body, reshape]);
+    } else {
+        try {
+            const key = st.editRef === ref ? st.editKey : store.get()?.roi_key;
+            r = await api.post(path, {...body, roi_key:key});
+        } catch (e) {
+            err = e;
+        }
     }
     st.pending.set(ref, Math.max(0, (st.pending.get(ref) || 1) - 1));
     if (S !== st) {
@@ -536,22 +626,54 @@ async function send(st, path, body, reshape) {
         return r;
     }
     if (err) {
-        st.saveErr = { ref, changed: err.code === "candidate_changed", message: errorText(err), retry: () => act(path, body, reshape) };
-        if (st.saveErr.changed) { try { await store.refresh(); } catch (e) { /* 연결 줄이 알린다 */ } }
+        st.saveErr = { ref, changed: err.code === "candidate_changed", conflict:err.status===409,
+            message: errorText(err), retry: () => act(path, body, reshape), following:[] };
+        if (st.saveErr.changed) {
+            try {
+                const fresh = await store.refresh();
+                st.editKey = fresh.roi_key;
+            } catch (e) {
+                st.saveErr.changed = false;
+                st.saveErr.message = errorText(e);
+            }
+        }
         if (S !== st) return null;
         if (st.editRef !== ref) ui.toast.error(err);
     } else if (r && r.view) {
+        if (st.editRef === ref) st.editKey = r.view.roi_key;
         if(path==="/api/restore") st.undoToast?.close();
         store.set(r.view);
     }
-    if (!isPending(ref)) refreshShapes(ref, !err && !reshape);
+    if (!isPending(ref) && !(st.saveErr?.ref===ref && !st.saveErr.changed)) refreshShapes(ref, !err && !reshape);
     paintEditSide(store.get() || {});
     return r;
 }
 
 async function retrySave(err) {
+    if (S?.saveErr !== err || err.conflict) return;
     S.saveErr = null;
-    await err.retry();
+    const first = err.retry();
+    await Promise.all([first, ...err.following.map(args => act(...args))]);
+}
+
+async function discardSave(err) {
+    const st = S;
+    if (st?.saveErr !== err || st.finishing) return;
+    st.finishing = true;
+    paintEditSide(st.ctx.store.get());
+    try {
+        const fresh = await st.ctx.store.refresh();
+        if (S !== st || st.saveErr !== err) return;
+        st.saveErr = null;
+        st.editKey = fresh.roi_key;
+        if (!findImage(err.ref) || fresh.stage !== "roi") closeEdit();
+        else refreshShapes(err.ref, false);
+    } catch (e) {
+        err.message = "저장된 값을 읽지 못했습니다. "+errorText(e);
+    } finally {
+        st.finishing = false;
+        if (S === st) paintEditSide(st.ctx.store.get());
+    }
 }
 
 function refreshShapes(ref, keep) {
@@ -565,6 +687,11 @@ function refreshShapes(ref, keep) {
 /** [완료]: 먼저 보낸 것이 모두 저장된 뒤, 누를 때 보고 있던 표시만 [맞음]으로 하고 목록으로 돌아간다. */
 async function finishEdit() {
     if (!S || S.finishing || (S.saveErr?.ref === S.editRef && !S.saveErr.changed)) return;
+    if (S.viewer?.isDrawingPolygon()) {
+        S.ctx.ui.toast.info("첫 점을 눌러 ROI를 닫거나 Esc로 그리기를 취소하세요.");
+        S.viewer.focus();
+        return;
+    }
     const st = S;
     const ref = st.editRef;
     const before = findImage(ref);
@@ -607,6 +734,7 @@ async function finishEdit() {
 
 function closeEdit() {
     if (!S) return;
+    const ref = S.editRef;
     closeViewer();
     S.editRef = null;
     S.voidKey = undefined;
@@ -616,6 +744,7 @@ function closeEdit() {
     S.editBox.hidden = true;
     S.gridBox.hidden = false;
     paint(S.ctx.store.get() || {});
+    S.grid.querySelector(`button[data-ref="${CSS.escape(ref)}"]`)?.focus();
 }
 
 function closeViewer() {
@@ -649,6 +778,7 @@ async function startAnalysis() {
         return;
     }
     if (!state.plan.validate(v.edge_sensitivity)) return;
+    const references = state.referenceFields.map(({id, field}) => ({id, condition:field.get()}));
     const changes = state.plan.changes(v.edge_sensitivity);
     if ((n.action !== "results" || changes.length) && sm.to_check > 0) {
         const pick = await ui.dialog.open({
@@ -668,10 +798,12 @@ async function startAnalysis() {
     updateStartButton(store.get());
     if (state.mainBtn.disabled) return;
     S.starting = true;
+    state.referenceBox.inert = true;
     state.plan.setBusy(true);
     updateStartButton(v);
     S.ctx.setBusy("분석을 시작하는 중입니다…");
     let savingCase = null;
+    let confirmed = v;
     try {
         for (const draft of changes) {
             savingCase = draft.case;
@@ -679,22 +811,27 @@ async function startAnalysis() {
             if (draft.checkpoint || draft.file) {
                 state.ctx.setBusy(draft.file ? "가중치 파일을 읽고 확인하는 중입니다…" : "선택한 가중치 파일을 확인하는 중입니다…");
             }
-            const saved = await saveBoundaryPlan(api, draft);
+            const saved = await saveBoundaryPlan(api, draft, confirmed);
+            confirmed = saved.view;
             store.set(saved.view);
             if (S !== state) return;
         }
         savingCase = null;
-        const r = await api.post("/api/stage", { to: "results" });
+        const r = await api.post("/api/stage", { to: "results", roi_key:confirmed.roi_key, references });
         if (r && r.view) store.set(r.view);
         if (S === state) await state.ctx.go("results");
     } catch (err) {
         if (S === state) {
             state.plan.setBusy(false);
-            if (savingCase) state.plan.showError(savingCase, errorText(err));
+            if (err.status === 409) {
+                ui.toast.error(err);
+                await store.refresh().catch(e => ui.toast.error(e));
+            } else if (savingCase) state.plan.showError(savingCase, errorText(err));
             else ui.toast.error(err);
         }
     } finally {
         state.starting = false;
+        state.referenceBox.inert = false;
         state.plan.setBusy(false);
         state.ctx.setBusy(null);
         if (S === state) updateStartButton(store.get());

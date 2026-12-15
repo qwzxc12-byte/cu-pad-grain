@@ -3,19 +3,31 @@
 import { h } from "../../lib/dom.js";
 import { errorText, saveBlob } from "../../lib/api.js";
 
+// 사진을 바꾸거나 보고서에서 돌아와도 이 창에서 마지막으로 고른 수를 쓴다.
+const limits = new WeakMap();
+
+export function downloadReview(version, data) {
+    saveBlob(new Blob([JSON.stringify({version,...data},null,2)], {type:"application/json"}), "Cu-review-"+version+".json");
+}
+
 export function reviewPanel(ctx, version) {
     const {ui,api}=ctx;
     const host=h("div",{class:"res-review"});
     const headers={"X-Result-Version":String(version)};
     api.get("/api/intercept-review",{headers}).then(data=>{
-        if(!host.isConnected || !data?.rows?.length)return;
-        const notes=h("details",{},h("summary",{text:"사진별 수동 대조 "+data.rows.length+"건"}),
-            data.rows.map(r=>h("p",{text:r.name+" · "+r.note})));
-        const save=ui.button("대조 기록 JSON 저장",()=>{
-            saveBlob(new Blob([JSON.stringify({version,...data},null,2)],{type:"application/json"}),"Cu-review-"+version+".json");
-        });
+        const active = data.rows || [], inactive = data.inactive || [];
+        if(!host.isConnected || !(active.length || inactive.length))return;
+        const details = (title, rows) => rows.length ? h("details", {},
+            h("summary",{text:title+" "+rows.length+"건"}),
+            rows.map(r=>h("p",{text:[r.name, r.die && "Die "+r.die, r.condition, r.ref,
+                "방향별 최대 "+r.lines_per_direction+"선", r.note].filter(Boolean).join(" · ")}))) : null;
+        const save=ui.button("대조 기록 JSON 저장",()=>downloadReview(version, data));
         host.append(ui.section({title:"동일 시험선 대조"},
-            h("p",{class:"review-memo",text:data.memo}),notes,save));
+            data.memo ? h("p",{class:"review-memo",text:data.memo}) : null,
+            details("사진별 수동 대조", active),
+            inactive.length ? ui.notice({tone:"warn", title:"현재 대조에서 제외한 이전 기록 "+inactive.length+"건",
+                body:"입력·포함 여부·분석 설정이 달라졌습니다. 이전 기록은 JSON의 inactive에만 남습니다. 같은 사진과 부위를 다시 제출하면 교체됩니다."}) : null,
+            details("이전 기록", inactive), save));
     }).catch(e=>{
         if(host.isConnected)host.append(ui.notice({tone:"warn",title:"수동 대조 내역을 읽지 못했습니다",body:errorText(e)}));
     });
@@ -25,11 +37,14 @@ export function reviewPanel(ctx, version) {
 export function reviewControls(ctx, im, record) {
     const {ui}=ctx;
     const lines=h("select",{class:"ui-input","aria-label":"방향별 최대 시험선 수"},
-        ...[5,10,20,64].map(n=>h("option",{value:String(n),text:"가로·세로 각 "+n+"선"})));
+        ...[5,10,20,64].map(n=>h("option",{value:String(n),text:"가로·세로 각 최대 "+n+"선"})));
+    lines.value = String(limits.get(ctx.store) || 5);
+    lines.addEventListener("change", () => limits.set(ctx.store, Number(lines.value)));
     const open=part=>openCount(ctx,im,part,Number(lines.value));
     return h("div",{class:"res-manual"},
         h("div",{},h("strong",{text:"동일 시험선 수동 대조"}),
-            h("p",{text:"선택한 시험선의 자동값과 직접 센 값을 비교합니다. 전체 시험선 평균과 다를 수 있습니다. 같은 부위를 다시 제출하면 이전 기록이 바뀝니다."})),
+            h("p",{text:"같은 CASE·부위·시험선 수 설정끼리 비교합니다. 전체 시험선 평균과 다를 수 있습니다."}),
+            record.review_count ? h("p",{text:"현재 대조 "+record.review_count+"건 · 같은 부위를 다시 제출하면 이전 기록이 바뀝니다."}) : null),
         lines,record.parts.map(part=>ui.button(part.label+" 수동 세기",()=>open(part))));
 }
 
@@ -44,6 +59,7 @@ async function openCount(ctx,im,part,limit) {
     const metrics=h("strong",{class:"manual-metrics","aria-live":"polite"});
     const ac=new AbortController();
     let viewer=null,lines=[],points=[],checked=[],i=0,src="",busy=false,touched=false;
+    let replaces = false, threshold = 0;
     const cancel=()=>{
         if(busy)return;
         if(!touched || window.confirm("제출하지 않은 교차점 기록을 버리고 닫을까요?"))dlg.close();
@@ -67,7 +83,9 @@ async function openCount(ctx,im,part,limit) {
     dlg.showModal();
     function refresh(){
         const line=lines[i], n=points[i].length;
-        metrics.textContent=(line.dir==="h"?"가로":"세로")+" "+(i+1)+" / "+lines.length+" · Cu 구간 "+line.runs.length+"개 · 교차점 "+n+"개";
+        const total = points.reduce((sum, row) => sum + row.length, 0);
+        const same = lines.filter(item => item.dir === line.dir);
+        metrics.textContent=(line.dir==="h"?"가로":"세로")+" "+(same.indexOf(line)+1)+" / "+same.length+" · Cu 구간 "+line.runs.length+"개 · 교차점 "+n+"개";
         previous.disabled=busy||i===0;
         advance.textContent=(n?"교차점 "+n+"개":"교차점 없음")+" 확인"+(i+1<lines.length?" 후 다음":"");
         advance.disabled=busy||i===lines.length-1&&checked[i];
@@ -75,7 +93,9 @@ async function openCount(ctx,im,part,limit) {
         close.disabled=busy;
         stage.inert=busy;
         status.textContent="확인한 시험선 "+checked.filter(Boolean).length+" / "+lines.length+
-            (submit.disabled?" · 자동 경계와 값은 이 창에 표시되지 않습니다.":" · 제출 후 결과에서 자동값과 비교할 수 있습니다.");
+            " · 직접 표시한 교차점 합계 "+total+"개"+
+            (busy?" · 반영 중…":total <= threshold ? " · "+threshold+"개 이하는 해석에 주의하세요." : "")+
+            (replaces ? " · 제출하면 이 부위의 이전 기록을 교체합니다." : "");
     }
     function show(index){
         if(index<0||index>=lines.length)return;
@@ -98,6 +118,7 @@ async function openCount(ctx,im,part,limit) {
         if(busy||submit.disabled)return;
         viewer.flushEdits();
         if(!checked.every(Boolean))return;
+        if (replaces && !window.confirm("이 부위의 이전 수동 기록을 지금 센 값으로 교체할까요?")) return;
         busy=true;refresh();
         const counts=lines.map((line,j)=>line.runs.map(([a,b])=>points[j].filter(t=>t>=a&&t<b).length));
         try{
@@ -112,10 +133,12 @@ async function openCount(ctx,im,part,limit) {
         const param=new URLSearchParams({ref,position,lines:String(limit)});
         const [plan,file]=await Promise.all([
             api.get("/api/intercept-review?"+param,{headers,signal:ac.signal}),
-            api.getBlob("/api/image?"+new URLSearchParams({ref,kind:"base",max:"8192"}),{signal:ac.signal})
+            api.getBlob("/api/image?"+new URLSearchParams({ref,kind:"base",max:"8192"}),{headers,signal:ac.signal})
         ]);
         if(!dlg.open)return;
         lines=plan.lines; points=lines.map(()=>[]); checked=lines.map(()=>false);
+        replaces=!!plan.replaces;
+        threshold=plan.low_crossings;
         src=URL.createObjectURL(file);
         viewer=ui.createViewer(stage,{label:"원본과 현재 시험선",sourceWidth:plan.width,sourceHeight:plan.height,legend:false,height:"short"});
         await viewer.setBase(src);

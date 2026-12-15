@@ -7,6 +7,7 @@
 import { h, clear } from "../lib/dom.js";
 import { errorText } from "../lib/api.js";
 import { DEFAULT_R3, checkpointLabel } from "./shared/edge-sensitivity.js";
+import { createImageCache, imageNames, loadImage } from "./shared/images.js";
 
 export const title = "1 입력";
 export const help = [
@@ -14,11 +15,11 @@ export const help = [
         title: "1 입력",
         items: [
             "TIFF 파일이나 폴더를 끌어 놓거나 [파일]·[폴더]로 고릅니다. 폴더 이름이 조건 이름이 됩니다.",
-            "사진별 목록에서 조건과 Die ID를 수정하고 [적용]을 누릅니다. 같은 Die는 대표 사진 한 장만 남깁니다.",
+            "사진별 목록에서 조건과 Die ID를 수정하고 한 장씩 또는 한꺼번에 적용합니다. 같은 Die를 여러 번 찍었다면 직접 대표 사진 한 장만 남기세요.",
             "시편을 고릅니다. 장비 정보로 알아낸 시편이 미리 골라져 있습니다.",
             "CASE 1은 분석도 고릅니다: 결정 size만, 또는 joint void와 결정 size를 함께 잽니다.",
             "장비 정보가 없는 이미지가 있으면 픽셀 크기(nm/px)를 한 번 넣습니다. 이미지마다 다르면 아래 줄에 따로 넣습니다.",
-            "CASE 2로 고른 이미지에 장비 보정 기록이 없으면, 장비가 높이를 보정했는지 고릅니다. 모르면 [모름]을 고르세요(보고서에 '장비 보정 여부 미확인'으로 남습니다).",
+            "CASE 2 사진의 장비 높이 보정 기록이 없으면 보정 여부를 지정할 수 있습니다. 직접 CASE 2를 고른 경우에는 답이 필요합니다. 모르면 [모름]을 고르세요.",
             "[다음]을 누르면 프로그램이 분석 영역(ROI)을 찾습니다."
         ]
     }
@@ -37,6 +38,21 @@ let S = null;
 
 export async function mount(container, ctx) {
     S = { ctx, root: container, uploading: false, upResult: null, choiceSig: "", pixelField: null, writes: Promise.resolve(), pixelDrafts: new Map(), rows: new Map(), failedSettings: new Map(), nexting: false };
+    const state = S;
+    state.inputRevision = 0;
+    state.thumbs = createImageCache(ctx.api);
+    state.visible = new IntersectionObserver(entries => {
+        for (const {target,isIntersecting} of entries) {
+            if (!isIntersecting || S!==state) continue;
+            state.visible.unobserve(target);
+            const ref=target.dataset.ref;
+            state.thumbs.get(ref,ref,"thumb",208).then(url=>{
+                if (S!==state || !target.isConnected) return;
+                if (url) target.replaceChildren(h("img",{src:url,alt:""}));
+                else target.textContent="사진 보기";
+            });
+        }
+    }, {rootMargin:"120px"});
     const v0 = ctx.store.get() || {};
     if (v0.stage && v0.stage !== "collect" && ctx.params && ctx.params.back) {
         await moveBack();
@@ -47,6 +63,8 @@ export async function mount(container, ctx) {
 }
 
 export function unmount() {
+    S?.visible.disconnect();
+    S?.thumbs.release();
     S = null;
 }
 
@@ -66,11 +84,14 @@ function build() {
     S.tools = h("div", { class: "in-tools" });
     S.modelNote = h("div", { class: "in-final" },
         h("strong", { text: checkpointLabel(DEFAULT_R3) }), h("code", { text: DEFAULT_R3 }),
-        h("p", { text: "기본 경계 인식은 R3 DS + 영역 쌍 병합입니다. CUDA GPU가 필요합니다. 다음 단계에서 0.4.33 가중치나 Canny로 바꿀 수 있습니다." }));
+        h("p", { text: "R3 DS + 영역 쌍 병합에는 CUDA GPU가 필요합니다. 다음 단계에서 Canny 또는 설치한 다른 가중치를 직접 선택할 수 있습니다." }));
     S.files = h("div", { class: "in-list" });
+    S.applyAll = ui.button("수정한 사진 모두 적용", applyEdits, { size:"small" });
+    S.applyAll.hidden = true;
     S.inventory = h("details", { class: "in-inventory" },
-        h("summary", { text: "사진별 조건·Die ID·축척 확인 및 삭제" }),
-        h("p", { text: "Die ID는 선택 사항입니다. 조건 이름을 비우고 적용하면 폴더 기준으로 되돌립니다." }), S.files);
+        h("summary", { text: "사진별 조건·Die ID·축척 확인 및 목록 편집" }),
+        h("p", { text: "Die ID는 선택 사항입니다. 서로 다른 웨이퍼에서 같은 번호를 쓴다면 웨이퍼 이름도 넣으세요. 조건 이름을 비우고 적용하면 폴더 기준으로 돌아갑니다." }),
+        S.applyAll, S.files);
     S.imagesSec = ui.section({ title: "이미지" }, S.dz.el, S.upBox, S.summary, S.inventory, S.tools, S.modelNote);
     S.imagesSec.classList.add("in-images");
     S.choiceBox = h("div", { class: "in-choice" });
@@ -107,7 +128,7 @@ function paint(v) {
     S.dz.el.hidden = !collect;
     S.modelNote.hidden = !collect || images.length > 0;
     S.tools.hidden = !collect;
-    S.nextRow.hidden = !collect;
+    S.nextRow.hidden = !collect || !images.length;
     S.choiceSec.hidden = !collect || !images.length;
     S.root.classList.toggle("in-split",!S.choiceSec.hidden);
     S.dz.el.classList.toggle("ui-drop--compact", images.length > 0);
@@ -140,6 +161,10 @@ async function uploadAll(r) {
         return;
     }
     S.uploading = true;
+    S.nextBtn.disabled = true;
+    S.dz.el.inert = S.tools.inert = S.inventory.inert = S.choiceSec.inert = true;
+    await S.writes;
+    if (!S || S.ctx!==ctx) return;
     S.upResult = null;
     const bar = ctx.ui.progressBar({ label: "올리기", max: files.length });
     clear(S.upBox);
@@ -159,10 +184,13 @@ async function uploadAll(r) {
         }
     }
     if (!S) return;
-    S.uploading = false;
     S.upResult = res;
     if (res.ok && !res.fail.length) S.dz.done();
     try { await ctx.store.refresh(); } catch (e) { /* 연결 줄이 알린다 */ }
+    if (!S || S.ctx!==ctx) return;
+    S.uploading = false;
+    S.nextBtn.disabled = false;
+    S.dz.el.inert = S.tools.inert = S.inventory.inert = S.choiceSec.inert = false;
     paintUpload();
 }
 
@@ -204,20 +232,50 @@ function paintSummary(v, images, conds) {
     }
 }
 
+// 같은 파일명이 반복돼도 조건을 입력하기 전에 해당 사진을 직접 확인한다.
+async function previewInput(state, row, ref) {
+    if (state!==S || row.preview.disabled) return;
+    row.preview.disabled=true;
+    let url;
+    try {
+        const {blob}=await loadImage(state.ctx.api,ref,"base",1400);
+        if (state!==S || state.rows.get(ref)!==row) return;
+        url=URL.createObjectURL(blob);
+        row.preview.disabled=false;
+        row.preview.focus({preventScroll:true});
+        const name=row.title.textContent;
+        await state.ctx.ui.dialog.open({title:"입력 사진 확인",size:"wide",
+            body:[h("p",{text:name,style:{overflowWrap:"anywhere"}}),
+                h("img",{src:url,alt:name,style:{width:"100%",maxHeight:"60vh",objectFit:"contain"}}),
+                h("p",{text:row.meta.textContent})]});
+    } catch (error) {
+        if (S===state) state.ctx.ui.toast.error(error);
+    } finally {
+        if (url) URL.revokeObjectURL(url);
+        row.preview.disabled=false;
+    }
+}
+
 function paintFiles(images) {
     const state = S;
     const {ui} = state.ctx;
     const refs = new Set(images.map(im => im.ref));
     for (const [id, row] of state.rows) {
         if (refs.has(id)) continue;
+        state.visible.unobserve(row.preview);
         row.el.remove();
         state.rows.delete(id);
         state.pixelDrafts.delete(id);
     }
-    if (!images.length) state.pixelDrafts.clear();
+    if (!images.length) {
+        state.pixelDrafts.clear();
+        state.choiceSig = state.scaleSig = "";
+        state.pixelField = null;
+    }
     if (!images.length) return;
+    const names = imageNames(images, true);
     state.summary.append(h("p", {class:"in-rule", text:
-        "사진 한 장을 독립 Die 하나로 계산합니다. 같은 Die에서는 대표 사진만 남기세요."}));
+        "Die ID를 비우면 사진마다 별개의 Die로 셉니다. 같은 원본이나 같은 Die에서는 대표 사진 한 장만 남기세요."}));
     const originals = new Map(), dies = new Map();
     for (const im of images.filter(a=>!a.excluded)) {
         originals.set(im.source_id, (originals.get(im.source_id)||0)+1);
@@ -230,11 +288,12 @@ function paintFiles(images) {
         let row = state.rows.get(ref);
         if (!row) {
             const title = h("strong"), meta = h("small"), issue = h("strong",{class:"in-warn"});
-            const field = label=>h("input",{type:"text",class:"ui-input",maxlength:80,"aria-label":label+" · "+im.path,autocomplete:"off"});
-            const condition = field("조건"), die = field("Die ID");
-            const apply = ui.button("적용", async()=>{
+            const field = ()=>h("input",{type:"text",class:"ui-input",maxlength:80,autocomplete:"off"});
+            const condition = field(), die = field();
+            const save = async (notify) => {
+                if (!row.dirty || apply.disabled || S !== state) return false;
                 const body={ref, die:die.value.trim()};
-                if (condition.value.trim()!==row.current) body.condition=condition.value.trim();
+                if (!row.conflict.hidden || condition.value.trim()!==row.current) body.condition=condition.value.trim();
                 condition.disabled = die.disabled = apply.disabled = remove.disabled = true;
                 try {
                     const result = await post("/api/image/assign",body);
@@ -242,42 +301,105 @@ function paintFiles(images) {
                     if (saved && S===state) {
                         row.dirty=false;
                         condition.value=row.current=saved.condition_name||"";
-                        die.value=saved.die_id||"";
-                        ui.toast.success("조건과 Die ID를 적용했습니다.");
+                        die.value=row.savedDie=saved.die_id||"";
+                        row.conflict.hidden=true;
+                        if (notify) ui.toast.success("조건과 Die ID를 적용했습니다.");
+                        return true;
                     }
+                    return false;
                 } finally {
                     condition.disabled = die.disabled = remove.disabled = false;
                     apply.disabled = !row.dirty;
+                    showEdits(state);
                 }
-            },{size:"small",disabled:true});
+            };
+            const apply = ui.button("적용", () => save(true), {size:"small",disabled:true});
+            const current=h("span");
+            const useStored=ui.button("저장된 값 사용",()=>{
+                row.dirty=false;
+                apply.disabled=true;
+                paint(state.ctx.store.get());
+                condition.focus();
+            },{kind:"quiet",size:"small"});
+            const conflict=h("div",{class:"in-file-conflict",role:"alert",hidden:true},current,useStored);
             const remove = ui.button("목록에서 빼기", async()=>{
-                if (!await ui.dialog.confirm({title:"이 사진을 목록에서 뺄까요?",message:im.path+" · 원본 파일은 유지됩니다.",okText:"목록에서 빼기"})||S!==state) return;
+                if (!await ui.dialog.confirm({title:"이 사진을 목록에서 뺄까요?",message:row.title.textContent+" · 원본 파일은 유지됩니다."+ (row.hasReview ? " 이 사진의 수동 대조 기록도 지워집니다." : ""),okText:"목록에서 빼기"})||S!==state) return;
                 state.upResult=null;
                 if(await post("/api/image/remove",{ref})) state.inventory.querySelector("summary").focus();
             },{size:"small",kind:"ghost"});
-            remove.setAttribute("aria-label",im.path+" 목록에서 빼기");
-            const el=h("div",{class:"in-file"},h("div",{},title,meta,issue),h("label",{},"조건",condition),h("label",{},"Die ID",die),
-                h("div",{class:"in-file-tools"},apply,remove));
-            row={el,title,meta,issue,condition,die,apply,dirty:false};
+            const preview=h("button",{type:"button",class:"in-thumb",text:"사진 보기",dataset:{ref},
+                on:{click:()=>previewInput(state,row,ref)}});
+            const el=h("div",{class:"in-file",dataset:{ref}},h("div",{class:"in-source"},title,meta,issue,preview),h("label",{},"조건",condition),h("label",{},"Die ID",die),
+                h("div",{class:"in-file-tools"},apply,remove),conflict);
+            row={el,title,meta,issue,condition,die,apply,remove,preview,save,dirty:false,conflict,currentLabel:current};
+            state.visible.observe(preview);
             for(const input of [condition,die]){
-                input.addEventListener("input",()=>{row.dirty=true;apply.disabled=false;});
+                input.addEventListener("input",()=>{
+                    row.dirty = !row.conflict.hidden || condition.value.trim() !== row.current || die.value.trim() !== row.savedDie;
+                    apply.disabled = !row.dirty;
+                    showEdits(state);
+                });
                 input.addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.isComposing)apply.click();});
             }
             state.rows.set(ref,row);
         }
         const p=im.pixel;
-        row.title.textContent=im.path;
+        const name = names.get(ref);
+        row.title.textContent=name;
+        row.preview.setAttribute("aria-label",name+" 사진 크게 보기");
+        row.preview.title="사진 크게 보기";
+        row.hasReview=!!im.review_count;
+        row.condition.setAttribute("aria-label","조건 · "+name);
+        row.die.setAttribute("aria-label","Die ID · "+name);
+        row.remove.setAttribute("aria-label",name+" 목록에서 빼기");
+        const savedName=im.condition_name||"", savedDie=im.die_id||"";
+        const sameDraft=row.condition.value.trim()===savedName && row.die.value.trim()===savedDie;
+        const changed=row.dirty && !sameDraft && (row.current!==savedName || row.savedDie!==savedDie);
+        row.conflict.hidden=!changed;
+        if (changed) row.currentLabel.textContent="다른 창에서 저장한 값 · 조건 "+savedName+" · Die "+(savedDie||"미입력");
         row.meta.textContent=im.excluded?.reason || (Number.isFinite(p.w_nm)&&Number.isFinite(p.h_nm) ?
             Number(p.w_nm.toPrecision(5))+" × "+Number(p.h_nm.toPrecision(5))+" nm/px · "+(p.own?"개별 입력":p.ask?"공통 입력":"장비 기록")+(im.device?.unverified?" · 보정 미확인":"") : "축척 확인 필요");
         if(!row.dirty){
-            row.condition.value=row.current=im.condition_name||"";
-            row.die.value=im.die_id||"";
+            row.condition.value=row.current=savedName;
+            row.die.value=row.savedDie=savedDie;
         }
         row.issue.textContent=im.excluded?"":originals.get(im.source_id)>1?"원본 중복":dies.get(im.die_id?.toLowerCase())>1?"Die 중복":"";
         conflict ||= !!row.issue.textContent;
         if (state.files.children[i]!==row.el) state.files.insertBefore(row.el,state.files.children[i]||null);
     });
     if(conflict) state.inventory.open=true;
+    showEdits(state);
+}
+
+function showEdits(state) {
+    const count = [...state.rows.values()].filter(row => row.dirty).length;
+    state.applyAll.hidden = !count;
+    const conflict=[...state.rows.values()].find(row=>row.dirty && !row.conflict.hidden);
+    state.applyAll.disabled = !!state.applying || !!conflict;
+    state.applyAll.textContent = state.applying ? "적용 중…" : conflict ? "다른 창에서 수정한 사진을 먼저 확인하세요" : "수정한 사진 "+count+"장 모두 적용";
+}
+
+async function applyEdits() {
+    const state = S;
+    if (!state || state.applying || state.applyAll.disabled) return;
+    const edits = [...state.rows.values()].filter(row => row.dirty && !row.apply.disabled);
+    if (!edits.length) return;
+    state.applying = true;
+    showEdits(state);
+    // 기존 저장 큐가 요청 순서를 유지한다. 조건 변경으로 행이 재정렬돼도 사진 ID는 바뀌지 않는다.
+    const saved = await Promise.all(edits.map(row => row.save(false)));
+    if (state !== S) return;
+    state.applying = false;
+    showEdits(state);
+    const failed = edits.find((row, i) => !saved[i] && row.dirty);
+    if (failed) {
+        state.inventory.open = true;
+        failed.apply.focus();
+        state.ctx.ui.toast.warn("적용되지 않은 사진을 확인하고 다시 적용하세요.");
+    } else {
+        state.ctx.ui.toast.success("사진 "+saved.filter(Boolean).length+"장의 조건과 Die ID를 적용했습니다.");
+        state.inventory.querySelector("summary").focus();
+    }
 }
 
 function paintTools(images) {
@@ -297,7 +419,7 @@ async function loadExample() {
 async function clearAll() {
     const ok = await S.ctx.ui.dialog.confirm({
         title: "넣은 이미지를 모두 지울까요?",
-        message: "올린 이미지와 고른 값이 모두 사라집니다.",
+        message: "올린 이미지와 고른 값이 모두 사라집니다." + (S.ctx.store.get()?.review_count ? " 보관 중인 수동 대조 기록도 함께 지워집니다." : ""),
         okText: "모두 지우기", danger: true
     });
     if (!ok || !S) return;
@@ -315,9 +437,10 @@ function paintChoice(v, conds) {
     clear(S.choiceBox);
     const cases = new Set(conds.map((c) => c.case || ""));
     const mixed = conds.some((c) => c.auto_mixed);
-    if (mixed || (conds.length > 1 && cases.size > 1)) {
+    const analysisMixed = new Set(conds.map(c => c.analysis)).size > 1;
+    if (mixed || cases.size > 1 || analysisMixed) {
         // 조건마다 시편이 다르거나 한 조건에 섞여 있으면 조건마다 한 줄.
-        S.choiceBox.appendChild(h("p", { class: "in-choice-lead", text: mixed ? "한 조건에 시편이 섞여 있습니다. 그대로 두면 장비 정보대로 나눠서 잽니다." : "조건마다 시편이 다릅니다. 조건마다 확인해 주세요." }));
+        S.choiceBox.appendChild(h("p", { class: "in-choice-lead", text: mixed ? "한 조건에 시편이 섞여 있습니다. 그대로 두면 장비 정보대로 나눠서 잽니다." : "조건별 시편이나 분석 방법이 다릅니다. 각 조건을 확인하세요." }));
         const list = h("div", { class: "in-cond-rows" });
         for (const c of conds) {
             const row = h("div", { class: "in-cond-row" },
@@ -396,22 +519,32 @@ function paintScale(images) {
     const devImgs = images.filter((im) => im.device && im.device.ask);
     const showPx = pxImgs.length > 1 || pxImgs.some(im=>im.pixel.own || S.pixelDrafts.has(im.ref));
     const rows = images.filter((im) => (showPx && pxImgs.includes(im)) || (devImgs.length > 0 && devImgs.includes(im)));
-    const sig = JSON.stringify([showPx, rows.map((im) => [im.ref, im.pixel.ask, im.device.ask])]);
+    const optional = !showPx && devImgs.length && devImgs.every(im => !im.case_by_user);
+    const names = imageNames(images, true);
+    const sig = JSON.stringify([showPx, optional, rows.map((im) => [im.ref, names.get(im.ref), im.pixel.ask, im.device.ask])]);
     if (sig !== S.scaleSig) {
         S.scaleSig = sig;
         S.scaleRows = new Map();
         S.deviceAll = null;
         clear(S.scaleBox);
+        let target = S.scaleBox;
+        S.deviceSummary = null;
+        if (optional) {
+            S.deviceSummary = h("summary");
+            target = h("details", {class:"in-correction"}, S.deviceSummary,
+                h("p", {text:"장비 기록이 없는 사진은 보정하지 않은 것으로 계산합니다. 이미 높이가 보정된 사진만 [보정함]으로 바꾸세요."}));
+            S.scaleBox.append(target);
+        }
         if (devImgs.length > 1) {
             S.deviceAll = ui.radioGroup({
                 label: "장비가 저장할 때 높이를 보정했습니까? (아래 " + devImgs.length + "장 모두)", segmented: true, class: "in-device-all",
                 options: DEVICE_ANSWERS, onChange: (val) => post("/api/device-correction", { answer: val })
             });
-            S.scaleBox.appendChild(S.deviceAll.el);
+            target.appendChild(S.deviceAll.el);
         }
         for (const im of rows) {
             const row = { px: null, dev: null, info: h("span", { class: "in-scale-info" }) };
-            const el = h("div", { class: "in-scale-row" }, h("p", { class: "in-scale-name" }, h("span", { text: im.path || im.file_name }), row.info));
+            const el = h("div", { class: "in-scale-row", dataset:{ref:im.ref} }, h("p", { class: "in-scale-name" }, h("span", { text: names.get(im.ref) }), row.info));
             if (showPx && im.pixel.ask) {
                 row.px = pixelField(im.ref, im.pixel.value);
                 el.appendChild(row.px.el);
@@ -425,8 +558,12 @@ function paintScale(images) {
                 el.appendChild(row.dev.el);
             }
             S.scaleRows.set(im.ref, row);
-            S.scaleBox.appendChild(el);
+            target.appendChild(el);
         }
+    }
+    if (S.deviceSummary) {
+        const pending = devImgs.filter(im=>im.device.unverified).length;
+        S.deviceSummary.textContent = "장비 높이 보정 · " + devImgs.length + "장 중 미확인 " + pending + "장 (선택)";
     }
     for (const im of rows) {
         const row = S.scaleRows.get(im.ref);
@@ -525,8 +662,14 @@ async function goNext() {
         for(const row of state.rows.values()){
             if(!row.dirty) continue;
             state.inventory.open=true;
-            row.apply.focus();
-            ctx.ui.toast.info("수정한 조건과 Die ID를 먼저 적용하세요.");
+            const conflict=[...state.rows.values()].find(r=>r.dirty && !r.conflict.hidden);
+            if (conflict) {
+                conflict.condition.focus();
+                ctx.ui.toast.info("다른 창에서 저장한 값과 비교한 뒤 이 사진의 [적용] 또는 [저장된 값 사용]을 누르세요.");
+                return;
+            }
+            state.applyAll.focus();
+            ctx.ui.toast.info("수정한 사진을 한꺼번에 적용하거나 각 사진에서 [적용]을 누르세요.");
             return;
         }
         for(const [id,draft] of state.pixelDrafts){
@@ -555,6 +698,7 @@ async function goNext() {
         await ctx.go("roi");
     } catch (err) {
         if (S) ctx.ui.toast.error(err);
+        if (err.code==="input_changed") await refreshInput(ctx);
     } finally {
         if (S) {
             S.nexting = false;
@@ -618,8 +762,9 @@ function paintSettingErrors(v) {
 
 function post(path, body, busyText) {
     const state=S;
+    const revision=state.inputRevision;
     const send=async()=>{
-        if(S!==state)return null;
+        if(S!==state || revision!==state.inputRevision)return null;
         const r=await sendSetting(path,body,busyText);
         if (S===state && ["/api/setup","/api/device-correction"].includes(path)) {
             const field = ["answer","case","analysis","missing_case"].find(k=>k in body);
@@ -641,15 +786,25 @@ function post(path, body, busyText) {
     return job;
 }
 
+async function refreshInput(ctx) {
+    if (!S || S.ctx!==ctx) return;
+    // 한꺼번에 보낸 나머지 요청도 이전 목록을 보고 작성한 것이다.
+    S.inputRevision++;
+    S.choiceSig=S.scaleSig="";
+    try { await ctx.store.refresh(); }
+    catch (error) { ctx.ui.toast.error(error); }
+}
+
 async function sendSetting(path, body, busyText) {
     const ctx = S.ctx;
     if (busyText) ctx.setBusy(busyText);
     try {
-        const r = await ctx.api.post(path, body);
+        const r = await ctx.api.post(path, {...body, input_key:ctx.store.get()?.input_key});
         if (S && r && r.view) ctx.store.set(r.view);
         return r;
     } catch (err) {
         if (S) ctx.ui.toast.error(err);
+        if (err.code==="input_changed") await refreshInput(ctx);
         return null;
     } finally {
         if (busyText && S) ctx.setBusy(null);
