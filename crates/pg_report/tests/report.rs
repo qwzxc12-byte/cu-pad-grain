@@ -450,6 +450,11 @@ fn c_html_numbers_match_xlsx() {
                 ["평균 ECD (nm)", "ECD 하한 (nm)", "ECD 상한 (nm)"],
                 Unit::Nm,
             ),
+            (
+                "area_weighted_ecd",
+                ["면적 가중 ECD (nm)", "면적 가중 ECD 하한 (nm)", "면적 가중 ECD 상한 (nm)"],
+                Unit::Nm,
+            ),
         ] {
             let s = shown(unit, &[n(cols[0]), n(cols[1]), n(cols[2])]);
             match s.first() {
@@ -480,6 +485,14 @@ fn c_html_numbers_match_xlsx() {
             ],
         );
         assert_eq!(&tr.fields["d"], &set[0], "{key:?} 차이");
+        let weighted = shown(Unit::Nm, &[
+            n("면적 가중 ECD 차이 (nm)"),
+            n("면적 가중 ECD 차이 하한 (nm)"),
+            n("면적 가중 ECD 차이 상한 (nm)"),
+        ]);
+        if let Some(m) = weighted.first() {
+            assert_eq!(&tr.fields["d_area_weighted_ecd"], m, "{key:?} 면적 가중 ECD 차이");
+        }
         if set.len() == 4 {
             assert_eq!(tr.fields["dlo"], set[1]);
             assert_eq!(tr.fields["dhi"], set[2]);
@@ -502,7 +515,7 @@ fn c_html_numbers_match_xlsx() {
                     && c.attrs["data-cond"] == tr.attrs["data-cond"]
             })
             .unwrap();
-        for f in ["mean", "astm", "ecd"] {
+        for f in ["mean", "astm", "ecd", "area_weighted_ecd"] {
             assert_eq!(tr.fields[f], c.fields[f], "{:?} {f}", tr.attrs);
         }
         if let Some(lo) = c.fields.get("lo") {
@@ -962,6 +975,7 @@ fn value_definitions_are_in_html_and_xlsx() {
         ("평균 절편 길이", "ASTM E112·E1382 절편법"),
         ("ASTM 번호", "6.643856"),
         ("평균 ECD", "개수 평균"),
+        ("면적 가중 ECD", "∑(넓이 × ECD)"),
         ("BIF (접합면 지표)", "걸친 grain"),
         ("GPD (접합면 지표)", "평균 깊이"),
         (

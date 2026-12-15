@@ -218,6 +218,17 @@ impl Session {
             )
             .put("case", case_code(e.case()))
             .put("auto_case", case_code(self.auto_case(e)))
+            .put("correction", e.correction_json())
+            .put("calibration", {
+                let d = &e.decision;
+                Obj::new()
+                    .put("stage_raw", d.case.tilt_source.as_ref().map(|s| s.raw_line.trim())
+                        .or(d.case.tilt_raw.as_deref()))
+                    .put("pixel_raw", d.scale.source.as_ref().map(|s| s.raw_line.trim()))
+                    .put("notes", d.scale.notes.clone())
+                    .put("rotation_warning", d.scan_rotation.warning.as_deref())
+                    .build()
+            })
             .put(
                 "case_by_user",
                 e.decision.case.status == pg_input::CaseStatus::Manual,
@@ -356,6 +367,7 @@ impl Session {
             .put("die_id", self.die_ids.get(&e.id).map(String::as_str))
             .put("px_w_nm", e.decision.scale.px_w_nm)
             .put("px_h_nm", e.decision.scale.px_h_nm)
+            .put("correction", e.correction_json())
             .put("scale_manual", e.overrides.pixel_size_nm.is_some())
             .put("ref", e.id.as_str())
             .put("file_name", e.path.file.as_str())
@@ -384,6 +396,7 @@ impl Session {
             .put("stage_label", self.stage.label())
             .put("steps", steps_json(self.stage))
             .put("program_version", self.program_version.as_str())
+            .put("fib_angle_deg", self.rules.fib_angle_deg)
             .put("memory_notice", MEMORY_NOTICE)
             .put("image_count", self.images.len())
             .put("progress", self.progress_json())
@@ -464,7 +477,8 @@ impl Session {
                     .count();
                 let blockers = self.collect_blockers();
                 let inputs = Value::Arr(images);
-                v.set("input_key", pg_input::sha256_hex(inputs.to_json().as_bytes()));
+                let key = format!("{}|{}", self.rules.fib_angle_deg, inputs.to_json());
+                v.set("input_key", pg_input::sha256_hex(key.as_bytes()));
                 v.set("images", inputs);
                 v.set("conditions", self.conditions_json());
                 v.set(

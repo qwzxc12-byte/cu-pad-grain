@@ -88,7 +88,7 @@ demo("k-buttons", "단추", "주 단추는 한 화면에 하나만 씁니다. �
 {
     const t = textField({ label: "보고서 제목", value: "조건 A·B grain size 비교", hint: "보고서 첫 쪽 맨 위에 들어갑니다.", width: "long" });
     const n = numberField({ label: "픽셀 크기", unit: "nm/px", min: 0.01, max: 1000, value: "", hint: "장비 정보에 축척이 없을 때만 넣습니다. 예: 2.5", onChange: (v) => toast.success("픽셀 크기 " + v + " nm/px") });
-    const sel = select({ label: "CASE", options: [{ value: "", label: "고르세요" }, { value: "1", label: "CASE 1 (정면 90°)" }, { value: "2", label: "CASE 2 (52° 비스듬히)" }], hint: "장비 정보가 없을 때만 묻습니다." });
+    const sel = select({ label: "CASE", options: [{ value: "", label: "고르세요" }, { value: "1", label: "CASE 1 (정면 90°)" }, { value: "2", label: "CASE 2 (FIB 단면)" }], hint: "장비 정보가 없을 때만 묻습니다." });
     const tg = toggle({ label: "이름 보기", hint: "켜면 조정 중에도 조건·파일 이름을 보입니다. 켠 사실과 시각이 보고서에 남습니다.", onChange: (v) => toast.info(v ? "이름을 보입니다." : "이름을 가립니다.") });
     const ck = checkbox({ label: "장비가 높이를 보정했는지 모름" });
     const rg = radioGroup({

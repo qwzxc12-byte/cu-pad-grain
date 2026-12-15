@@ -119,6 +119,28 @@ type DieEdit = Box<dyn Fn(&mut DieResult)>;
 type PairEdit = Box<dyn Fn(&mut PairResult)>;
 
 #[test]
+fn area_weighting_is_within_each_die_not_between_dies() {
+    let mut rows = vec![one("d1", "A", 1.0), one("d2", "A", 2.0),
+                        one("d3", "B", 3.0), one("d4", "B", 4.0), one("d5", "A", 5.0)];
+    for (d, (count, value)) in rows.iter_mut().zip([(1, 10.0), (100, 30.0), (1, 5.0), (2, 15.0)]) {
+        d.grain_count = count;
+        d.mean_ecd_nm = Some(4.0);
+        d.area_weighted_ecd_nm = Some(value);
+    }
+    let options = CompareOptions { reference: Some("B".into()), ..CompareOptions::default() };
+    let result = compare(&rows, &[], &options).unwrap();
+    let g = &result.groups[0];
+    let a = g.conditions.iter().find(|c| c.condition == "A").unwrap();
+    assert_eq!(a.area_weighted_ecd.n, 2);
+    assert_eq!(a.area_weighted_ecd.mean, Some(20.0));
+    assert!(a.area_weighted_ecd.ci.is_some());
+    let diff = &g.comparisons[0];
+    assert_eq!(diff.ecd.diff, Some(0.0));
+    assert_eq!(diff.area_weighted_ecd.diff, Some(10.0));
+    assert!(diff.area_weighted_ecd.ci.is_some());
+}
+
+#[test]
 fn rejects_non_finite_values() {
     let o = CompareOptions::default();
     let bad_values = [f64::NAN, f64::INFINITY, f64::NEG_INFINITY];
@@ -128,6 +150,7 @@ fn rejects_non_finite_values() {
             Box::new(move |d| d.intercepts.horizontal_nm = Some(bad)),
             Box::new(move |d| d.intercepts.vertical_nm = Some(bad)),
             Box::new(move |d| d.mean_ecd_nm = Some(bad)),
+            Box::new(move |d| d.area_weighted_ecd_nm = Some(bad)),
             Box::new(move |d| d.intercept_count = bad),
             Box::new(move |d| d.pixel_size_nm = bad),
         ];

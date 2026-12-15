@@ -661,6 +661,7 @@ impl Session {
         let id = self.resolve_ref(r)?;
         self.images.remove(&id);
         if self.images.is_empty() {
+            self.rules.fib_angle_deg = pg_input::CASE2_VIEW_DEG;
             self.references.clear();
             self.history = crate::plan::History::default();
         }
@@ -676,6 +677,7 @@ impl Session {
     pub fn clear_images(&mut self) -> SessionResult<()> {
         self.require_stage(&[Stage::Collect], "이미지 지우기")?;
         self.images.clear();
+        self.rules.fib_angle_deg = pg_input::CASE2_VIEW_DEG;
         self.reviews.clear();
         self.references.clear();
         self.history = crate::plan::History::default();
@@ -784,6 +786,63 @@ impl Session {
         }
         self.apply_setups();
         Ok(ids.len())
+    }
+
+    /// CASE 2 단면 관찰각을 지정한다. 공통값 변경은 이미 따로 지정한 사진을 보존한다.
+    /// 사진에 null을 보내면 공통값을, 공통에 null을 보내면 기본값을 사용한다.
+    pub fn set_fib_angle(
+        &mut self,
+        reference: Option<&str>,
+        degrees: Option<f64>,
+    ) -> SessionResult<usize> {
+        self.require_stage(&[Stage::Collect], "FIB 관찰각 설정")?;
+        if degrees.is_some_and(|d| pg_input::fib_vertical_factor(d).is_none()) {
+            return Err(SessionError::bad_request(
+                "FIB 관찰각은 0°보다 크고 90° 이하인 수로 입력하세요.",
+            ));
+        }
+        let id = reference.map(|r| self.resolve_ref(r)).transpose()?;
+        if let Some(id) = &id && self.entry(id)?.case() != Some(Case::Case2) {
+            return Err(SessionError::bad_request("FIB 관찰각은 CASE 2 사진에만 지정할 수 있습니다."));
+        }
+        let mut rules = self.rules.clone();
+        if id.is_none() {
+            rules.fib_angle_deg = degrees.unwrap_or(pg_input::CASE2_VIEW_DEG);
+        }
+        // 모든 사진에 유효한 설정인지 먼저 확인해 일부만 바뀌는 일을 피한다.
+        let mut changes = Vec::new();
+        for (key, e) in &self.images {
+            if e.case() != Some(Case::Case2) || id.as_ref().is_some_and(|v| v != key) {
+                continue;
+            }
+            let mut overrides = e.overrides.clone();
+            if id.is_some() {
+                overrides.fib_angle_deg = degrees;
+            } else if overrides.fib_angle_deg.is_some() {
+                continue;
+            }
+            let next = decide(&e.loaded.meta, &overrides, &rules);
+            if let (Some(w), Some(h)) = (next.scale.px_w_nm, next.scale.px_h_nm)
+                && pg_measure::Scale::new(w, h).is_err()
+            {
+                return Err(SessionError::bad_request(
+                    "보정된 화소 크기가 측정 범위를 벗어납니다. 관찰각과 축척을 확인하세요.",
+                ));
+            }
+            if next.vertical != e.decision.vertical || overrides != e.overrides {
+                changes.push((key.clone(), overrides, next));
+            }
+        }
+        let count = changes.len();
+        self.rules = rules;
+        for (key, overrides, decision) in changes {
+            let entry = self.entry_mut(&key)?;
+            entry.overrides = overrides;
+            entry.decision = decision;
+        }
+        self.cancel_stale();
+        self.recompute_flags();
+        Ok(count)
     }
 
     /// 조건의 시편(CASE)·분석을 고른다. `condition`이 `None`이면 모든 조건에 같게 정한다.
@@ -1096,6 +1155,11 @@ impl Session {
         let case = included.iter().filter(|e| e.case().is_none()).count();
         if case > 0 {
             out.push(format!("시편을 골라 주세요({case}장)."));
+        }
+        if self.images.values().any(|e| {
+            e.included() && e.px().is_some_and(|(w, h)| pg_measure::Scale::new(w, h).is_err())
+        }) {
+            out.push("보정된 화소 크기가 측정 범위를 벗어납니다. 관찰각과 축척을 확인하세요.".into());
         }
         out
     }

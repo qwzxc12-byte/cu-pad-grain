@@ -8,10 +8,11 @@ __pycache__/
 # 실행 파일은 최신 하나만 올린다(나머지는 소스에서 빌드한다)
 /dist/*.exe
 !/dist/cu-pad-grain-0.4.14.exe
-# 100 MB가 넘는 배포 ZIP과 DS U-Net 가중치는 GitHub 릴리스 자산으로 올린다
+# 실행용 ZIP은 릴리스에 올리고, 공개 기본 가중치 하나만 Git LFS로도 제공한다
 /dist/*.zip
 /dist/cu-ds-model/DS.pt
-/dist/cu-ds-model/checkpoints/
+/dist/cu-ds-model/checkpoints/*
+!/dist/cu-ds-model/checkpoints/r3-ds384.pt
 /dist/cu-0.4.33/
 # 회사 PC에서 쓰는 설정·이미지가 실수로 올라가지 않게 한다
 /roi-settings.txt

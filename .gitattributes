@@ -1,2 +1,4 @@
 # 시험 파일의 바이트가 바뀌지 않게 줄 끝을 변환하지 않는다
 * -text
+# 배포 앱이 읽는 공개 R3 기본 가중치 하나만 LFS로 관리한다.
+dist/cu-ds-model/checkpoints/r3-ds384.pt filter=lfs diff=lfs merge=lfs -text

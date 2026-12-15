@@ -19,7 +19,7 @@
 | 4 보고서 | `results` | 제목을 정하고 HTML·Excel을 저장한다 |
 
 - 조건은 폴더 이름으로 정한다(첫 폴더마다, 그 아래 폴더가 둘 이상이면 둘째 폴더). 폴더 없이 올린 파일은 `기본 조건`.
-- 시편: `case1`(CASE 1 접합 pad, 정면 90° 관찰) / `case2`(CASE 2 FIB 구조물, 52° 비스듬히 관찰, 세로 1/sin 52°).
+- `case1`은 정면 90°인 접합 pad이고, `case2`는 단면 관찰각 θ를 지정할 수 있는 FIB 구조물이다. θ의 기본값은 52°다. 스테이지 기울기는 CASE 판정에 쓰고 관찰각은 길이 계산에 쓴다.
   장비 정보로 자동 판별한 값이 기본이다.
 - 분석: `grain`(결정 size) / `joint`(joint void + 결정 size: 접합선 위아래를 나눠 재고 BIF·GPD·void 수를 낸다).
   CASE 1의 기본은 `joint`, CASE 2는 늘 `grain`이다.
@@ -74,13 +74,20 @@ PNG 미리보기는 긴 변 기준 최대 640화소이며, Watershed 색상 지�
 
 ## 4. 세션 보기 `GET /api/view`
 
-모든 단계에 공통으로 있는 키: `stage`, `stage_label`, `steps`, `program_version`, `memory_notice`, `image_count`,
+모든 단계에 공통으로 있는 키: `stage`, `stage_label`, `steps`, `program_version`, `fib_angle_deg`, `memory_notice`, `image_count`,
 `seq`(보기의 차례 번호. 더 큰 쪽이 새 상태이고, 이미 받은 것보다 작은 보기는 버린다),
 `progress`(void 검출·분석 진행. `running`이면 화면이 1초마다 다시 읽는다), `report_title`(정한 제목, 없으면 조건 이름으로 만든 제목).
 
 세션의 `result_version`은 분석 시작, 결과에서 검출 설정 변경, 수동 대조 제출 때 증가한다. 결과 표·그림·분석 기반 학습 샘플 조회와 생성·보고서 자료·HTML·Excel 요청에 `X-Result-Version` 머리말을 붙인다. 결과에서 제목이나 검출 설정을 바꿀 때는 본문에 `version` 문자열을 보낸다. 번호나 단계가 달라졌으면 409로 거절한다. 직접 연 원본의 학습 샘플은 별도 원본 ID로 확인한다.
 
 입력 화면의 조건·Die·축척 변경, 사진 제거, 초기화와 ROI 이동에 `input_key`를 보내면 현재 사진·조건·축척과 대조한다. 불일치하면 409 `input_changed`로 거절한다. 최신 보기를 받은 뒤 초안과 비교한다. 같은 원본이나 같은 Die ID는 대표 사진 한 장만 남긴다.
+
+0.4.39부터 `fib_angle_deg`는 세션 공통 FIB 관찰각(°)이다. 사진별 지정이 우선이며 모든 사진을 지우면 기본값 52°로 돌아간다. 입력, ROI, 결과의 `images[].correction`은 아래 계산을 공통으로 기록한다.
+
+- `view_angle_deg`는 실제 사용한 각도다. `individual`은 사진별 지정 여부이며 `stage_tilt_deg`와 `device_angle_deg`는 장비 기록을 해석한 각도다.
+- `target`은 1/sin θ, `device_factor`는 장비 보정 배율, `factor`는 목표를 장비 배율로 나눈 추가 세로 배율이다. `px_w_nm`과 `px_h_nm`은 최종 nm/px다. 보정 전 바탕값은 기존대로 PixelWidth를 우선하며 화소 높이 차이는 안내한다.
+- `device_code`는 장비 기록(`meta_on`, `meta_off`), 사용자 응답(`user_yes`, `user_no`, `user_unknown`), 미기록·판독 불가·미정(`no_record`, `unreadable`, `undecided`)을 구분한다. `device`는 해당 설명이다. 사용자가 이미 보정했음을 확인하면 `factor`는 1이다. CASE 2에서 미확인(`unverified`)은 장비 배율 1을 가정한다. `provisional`은 장비 배율 해석이 잠정적인 경우다.
+- 입력 단계의 `calibration`에는 스테이지·화소 원문과 축척·회전 주의사항이 있다. 측정 결과에서 만든 학습 샘플의 `sample.json`에도 최종 화소 크기와 `correction`이 기록된다.
 
 ROI 편집과 검출 설정, 분석 시작은 `roi_key`로 사진 구성·포함 여부·조건·축척·ROI·접합선·검출 설정을 대조한다. 자동 void 계산의 진행률은 이 값에 영향을 주지 않는다. 분석 시작 시 `references`에 현재 묶음마다 `{"id":"case1-joint","condition":"조건 A"}` 꼴로 하나씩 보낸다. 기존 호출처럼 생략하면 저장된 선택 또는 기본값을 사용한다.
 
@@ -112,7 +119,8 @@ ROI 편집과 검출 설정, 분석 시작은 `roi_key`로 사진 구성·포함
   "input_key": "입력값 SHA-256",
   "stage_label": "1 입력",
   "steps": [{ "step": 1, "id": "collect", "label": "입력", "current": true }],
-  "program_version": "0.3.1",
+  "program_version": "0.4.39",
+  "fib_angle_deg": 52,
   "memory_notice": "올린 이미지와 결과는 …",
   "image_count": 5,
   "progress": { "running": false, "done": 0, "total": 0, "current": null, "message": "" },
@@ -129,6 +137,13 @@ ROI 편집과 검출 설정, 분석 시작은 `roi_key`로 사진 구성·포함
       "condition_name": "조건 A",
       "case": "case1",
       "auto_case": "case1",
+      "correction": {
+        "view_angle_deg": 90, "individual": false, "stage_tilt_deg": 52,
+        "device_angle_deg": null, "device_factor": 1, "target": 1, "factor": 1,
+        "device": "장비 보정 꺼짐(장비 정보)", "device_code": "meta_off",
+        "unverified": false, "provisional": false, "px_w_nm": 3.37, "px_h_nm": 3.37
+      },
+      "calibration": { "stage_raw": "StageT=0.90757", "pixel_raw": "PixelWidth=3.37e-9", "notes": [], "rotation_warning": null },
       "case_by_user": false,
       "analysis": "joint",
       "needs_pixel": false,
@@ -187,6 +202,7 @@ ROI 편집과 검출 설정, 분석 시작은 `roi_key`로 사진 구성·포함
 {
   "…": "",
   "stage": "roi",
+  "fib_angle_deg": 52,
   "roi_key": "분석 대상과 설정의 SHA-256",
   "review_count": 0,
   "references": [{"id":"case1-joint","label":"CASE 1 · 위·아래 pad와 접합면","choices":["조건 A","조건 B"],"selected":null}],
@@ -196,6 +212,12 @@ ROI 편집과 검출 설정, 분석 시작은 `roi_key`로 사진 구성·포함
       "die_id": null,
       "px_w_nm": 8,
       "px_h_nm": 8,
+      "correction": {
+        "view_angle_deg": 90, "individual": false, "stage_tilt_deg": 52,
+        "device_angle_deg": null, "device_factor": 1, "target": 1, "factor": 1,
+        "device": "장비 보정 꺼짐(장비 정보)", "device_code": "meta_off",
+        "unverified": false, "provisional": false, "px_w_nm": 8, "px_h_nm": 8
+      },
       "scale_manual": false,
       "ref": "i0123456789ab",
       "file_name": "die 0.tif",
@@ -265,7 +287,7 @@ ROI·결과 단계의 세션 보기와 결과 응답에는 `edge_sensitivity`가
   부위마다 `n`은 값이 있는 장수, `n_missing`은 그 부위가 나와야 하는데 값이 없는 장수. 분석 1은 `전체` 하나, 분석 2는 `위 pad`·`아래 pad`). 값은 `{value, text, unit}`
   (`text`는 표시 규칙으로 반올림한 글자, 단위는 따로). `intercept`는 평균 절편 길이(nm, 이미지마다 낸 값의 평균),
   `intercept_ci`는 그 신뢰구간 글자(이미지가 1장이면 null), `astm`은 ASTM E112 grain size 번호 G(`{value, text}`),
-  `ecd`는 평균 ECD(nm). 분석 2는 `bond`: BIF(%)·GPD·void 수와 IVL·void 크기(아래).
+  `ecd`는 개수 평균 ECD(nm), `area_weighted_ecd`는 면적 가중 ECD(nm)다. 이미지·부위 안에서 잘리지 않은 결정립에 대해 ∑(넓이 × ECD) / ∑넓이로 계산하고, 조건에서는 각 이미지 값을 같은 비중으로 평균한다. 유효한 결정립이 없으면 두 값 모두 null이다. 각 지표 뒤 `_n`은 평균을 산출한 Die 수, `_ci`는 신뢰구간 글자 또는 null이다. 이미지의 `uncut_area_nm2`는 분모에 사용한 면적의 합이다. 분석 2의 GPD에는 개수 평균 ECD를 유지한다.
 - `bond.void_count`: **계면 void 수** = 확정 void 가운데 접합선과의 틈이 그 void의 두께 이하인 덩어리(IVL에 드는 것)의 수.
   `bond.pore_count`: **주변 pore 수** = void 검출 띠 안의 확정 void 가운데 계면 void가 아닌 것의 수(IVL에 들지 않는다).
   이미지는 void를 찾지 않았으면 둘 다 null, 조건은 들어간 이미지의 합(정수). 의심 void는 어느 쪽에도 세지 않는다.
@@ -285,7 +307,7 @@ ROI·결과 단계의 세션 보기와 결과 응답에는 `edge_sensitivity`가
   `bond_source`는 접합선을 정한 방법(`auto`·`candidate`·`confirmed`·`manual`, 분석 2가 아니거나 선이 없거나 재지 않았으면 null),
   `cut_edges`는 'Cu 내부를 자른 변' 수, `scale_note`는 `"장비 보정 여부 미확인"` 또는 null.
   `line`은 접합선 하나의 `{source, label, detection, review, pending, contributes}`(검출 출처, 지금 후보에 대한 확인, 미확인인지, 지표에 들어갔는지) 또는 null.
-  조건 차이: 부위마다 `is_reference`(이 줄이 기준), `comparison`(기준이 아니면 `{reference, condition, conf, n_ref, n, intercept, ecd, ecd_n_ref, ecd_n, notes[]}`,
+  조건 차이: 부위마다 `is_reference`(이 줄이 기준), `comparison`(기준이 아니면 `{reference, condition, conf, n_ref, n, intercept, ecd, ecd_n_ref, ecd_n, area_weighted_ecd, area_weighted_ecd_n_ref, area_weighted_ecd_n, notes[]}`,
   차이는 `condition − reference`), `no_comparison`(비교가 없는 사유). `bond`도 같은 칸과 `comparison`의 `bif`(%p)·`gpd`(무차원)·`review`·`review_ref`를 준다.
   차이 하나는 `{value, text(부호 붙임), unit, ci: "하한~상한"|null, contains_zero}`이고 낼 수 없으면 null이다(0으로 쓰지 않는다). 값·구간·자릿수는 보고서 표와 같다.
   `bond.bif_ci`·`gpd_ci`는 조건값의 신뢰구간 글자, `bond.review`는 `{pending, total, images[{ref, file_name}]}`(확인하지 않은 접합선), `accuracy_note`는 정확도 안내.
@@ -334,7 +356,10 @@ ROI·결과 단계의 세션 보기와 결과 응답에는 `edge_sensitivity`가
           "intercept": { "value": 412.3, "text": "412", "unit": "nm" },
           "intercept_ci": "380~444",
           "astm": { "value": 20.6, "text": "20.6" },
-          "ecd": { "value": 512.1, "text": "512", "unit": "nm" }
+          "ecd": { "value": 512.1, "text": "512", "unit": "nm" },
+          "ecd_ci": "500~524", "ecd_n": 2,
+          "area_weighted_ecd": { "value": 650.2, "text": "650", "unit": "nm" },
+          "area_weighted_ecd_ci": "613~687", "area_weighted_ecd_n": 2
         }
       ],
       "bond": {
@@ -371,6 +396,12 @@ ROI·결과 단계의 세션 보기와 결과 응답에는 `edge_sensitivity`가
       "case": "case1",
       "case_label": "CASE 1 접합 pad",
       "case_by_user": false,
+      "correction": {
+        "view_angle_deg": 90, "individual": false, "stage_tilt_deg": 52,
+        "device_angle_deg": null, "device_factor": 1, "target": 1, "factor": 1,
+        "device": "장비 보정 꺼짐(장비 정보)", "device_code": "meta_off",
+        "unverified": false, "provisional": false, "px_w_nm": 8, "px_h_nm": 8
+      },
       "analysis": "joint",
       "included": true,
       "excluded": null,
@@ -391,6 +422,8 @@ ROI·결과 단계의 세션 보기와 결과 응답에는 `edge_sensitivity`가
           "intercept": { "value": 412.3, "text": "412", "unit": "nm" },
           "astm": { "value": 20.6, "text": "20.6" },
           "ecd": { "value": 512.1, "text": "512", "unit": "nm" },
+          "area_weighted_ecd": { "value": 650.2, "text": "650", "unit": "nm" },
+          "uncut_area_nm2": 10000000,
           "grain_count": 41
         }
       ],
@@ -443,6 +476,7 @@ ROI·결과 단계의 세션 보기와 결과 응답에는 `edge_sensitivity`가
 | `/api/setup` | `{condition?: 조건 id(없으면 모든 조건), case?: "case1"\|"case2"\|"auto", missing_case?: "case1"\|"case2"\|"auto", analysis?: "grain"\|"joint"}` | collect | 시편·분석 고르기. CASE 2는 늘 결정 size로 분석한다. `missing_case`는 장비 정보로 CASE를 알 수 없는 이미지에만 쓴다(조건의 `case`를 고르지 않았을 때) |
 | `/api/pixel-size` | `{pixel_size_nm: 수 \| null, ref?}` | collect | `ref`가 없으면 장비 정보에 픽셀 크기가 없는 이미지 모두에 같은 값(0.001~1000000 nm/px. 따로 넣은 이미지는 그대로). `ref`를 주면 그 이미지에만(장비 정보에 있으면 `bad_request`). 응답에 `changed`(바꾼 장수) |
 | `/api/device-correction` | `{answer: "yes"\|"no"\|"unknown"\|null, ref?}` | collect | 장비가 높이를 보정했는지. `ref`가 없으면 `device.ask`인 이미지 모두에. 장비 정보에 읽을 수 있는 기록이 있는 이미지는 받지 않는다. 응답에 `changed` |
+| `/api/fib-angle` | `{angle_deg: 수 \| null, ref?, input_key?}` | collect | 0° 초과 90° 이하. `ref`가 있으면 CASE 2 사진 한 장을 지정한다. 생략하면 개별 지정이 없는 사진과 이후 추가할 사진에 적용한다. null은 개별 지정을 해제하거나 공통값을 52°로 복원한다. 응답에 변경된 사진 수 `changed`가 있다. |
 | `/api/condition/rename` | `{id, name}` | collect | 조건 이름 바꾸기(80자까지) |
 | `/api/stage` | `{to: "collect"\|"roi"\|"results"}` | | 단계 옮기기. `roi`: 1→2(모자란 입력이나 고르지 않은 장비 보정 여부가 있으면 `not_ready`. 자동으로 빠진 이미지만 있어도 갈 수 있다) 또는 3→2. `results`: 2→3(분석 시작. 이미 분석한 이미지는 다시 돌리지 않는다). `collect`: 2·3→1 |
 | `/api/roi` | `{ref, points: [[x, y], ...], cut_edges?: [변 번호, ...]}` | roi | ROI를 다각형으로(다시 그리기·꼭짓점 고치기). 3~10000점, 자기 교차 없음, 너무 작으면 `bad_request`. `cut_edges`는 새 다각형의 'Cu 내부를 자른 변'(없으면 하나도 없음). 번호가 틀리면 아무것도 바꾸지 않고 `bad_request` |

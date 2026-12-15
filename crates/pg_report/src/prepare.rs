@@ -145,6 +145,7 @@ fn check_image(im: &ImageRecord, rows: &mut (usize, usize, usize)) -> Result<(),
         ("확인 기록", im.review_note.as_str()),
         ("장비 보정 출처", im.tilt_source.as_str()),
         ("세로 보정 근거", im.tilt_basis.as_str()),
+        ("관찰각 출처", im.view_angle_source.as_str()),
     ] {
         check_text(&item, f, s)?;
     }
@@ -177,6 +178,14 @@ fn check_image(im: &ImageRecord, rows: &mut (usize, usize, usize)) -> Result<(),
         check_text(&item, "픽셀 크기 출처", note)?;
     }
     check_finite(&item, "세로 보정 배율", im.vertical_scale)?;
+    if im.view_angle_deg.is_some_and(|v| !(v > 0.0 && v <= 90.0)) {
+        return Err(bad(&item, "관찰각은 0°보다 크고 90° 이하여야 합니다."));
+    }
+    for factor in [im.vertical_target, im.vertical_device].into_iter().flatten() {
+        if !factor.is_finite() || factor <= 0.0 {
+            return Err(bad(&item, "목표·장비 세로 배율은 양수여야 합니다."));
+        }
+    }
     for (f, v) in [
         ("보정 전 픽셀 크기", im.pixel_base_nm),
         ("장비 정보 픽셀 가로", im.pixel_recorded_w_nm),
@@ -244,6 +253,7 @@ fn check_image(im: &ImageRecord, rows: &mut (usize, usize, usize)) -> Result<(),
             ("가로 평균 절편", p.horizontal_nm),
             ("세로 평균 절편", p.vertical_nm),
             ("평균 ECD", p.mean_ecd_nm),
+            ("면적 가중 ECD", p.area_weighted_ecd_nm),
         ] {
             if let Some(v) = v
                 && !(v.is_finite() && v > 0.0)
@@ -461,6 +471,7 @@ pub(crate) fn compare_inputs(images: &[&ImageRecord]) -> (Vec<DieResult>, Vec<Pa
                 vertical_nm: p.vertical_nm,
             };
             d.mean_ecd_nm = p.mean_ecd_nm;
+            d.area_weighted_ecd_nm = p.area_weighted_ecd_nm;
             d.grain_count = p.grain_count;
             d.intercept_count = p.h_intercepts + p.v_intercepts;
             d.exclusion = exclusion.clone();

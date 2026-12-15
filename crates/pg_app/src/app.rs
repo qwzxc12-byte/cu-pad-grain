@@ -744,6 +744,15 @@ impl App {
                     };
                     extra.set("changed", n);
                 }
+                "/api/fib-angle" => {
+                    let angle = match v.get("angle_deg") {
+                        Some(Value::Null) => None,
+                        _ => Some(req_num(&v, "angle_deg")?),
+                    };
+                    let image = opt_str(&v, "ref")?;
+                    let changed = s.set_fib_angle(image.as_deref(), angle)?;
+                    extra.set("changed", changed);
+                }
                 "/api/device-correction" => {
                     let answer = match opt_str(&v, "answer")? {
                         None => None,

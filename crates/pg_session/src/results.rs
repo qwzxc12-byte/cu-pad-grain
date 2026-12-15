@@ -117,6 +117,7 @@ pub(crate) fn compare_inputs(s: &Session) -> (Vec<DieResult>, Vec<PairResult>, C
                 vertical_nm: p.mean_vertical_nm.value,
             };
             d.mean_ecd_nm = p.mean_ecd_nm.value;
+            d.area_weighted_ecd_nm = p.area_weighted_ecd_nm.value;
             d.grain_count = p.uncut_grain_count as u64;
             d.intercept_count =
                 p.intercepts.horizontal.weighted_count + p.intercepts.vertical.weighted_count;
@@ -238,18 +239,32 @@ fn line_review(s: &Session, bc: &pg_compare::BondCondition) -> Value {
         .build()
 }
 
-fn ci_text(st: &Stat) -> Value {
-    match (st.mean, st.ci) {
-        (Some(m), Some(ci)) => {
-            let d = pg_compare::format::decimals_for(&[m, ci.lower, ci.upper]);
-            Value::from(format!(
-                "{}~{}",
-                pg_compare::format::fixed_shifted(ci.lower, d, 0),
-                pg_compare::format::fixed_shifted(ci.upper, d, 0)
-            ))
-        }
-        _ => Value::Null,
-    }
+/// HTML·Excel처럼 평균과 신뢰구간의 표시 자릿수를 함께 정한다. 원값은 반올림하지 않는다.
+fn length_summary(st: &Stat) -> (Value, Value) {
+    let Some((text, range)) = st.texts(Unit::Nm) else {
+        return (Value::Null, Value::Null);
+    };
+    let mean = Obj::new().put("value", st.mean).put("text", text).put("unit", "nm").build();
+    let interval = range.map_or(Value::Null, |(lo, hi)| Value::from(format!("{lo}~{hi}")));
+    (mean, interval)
+}
+
+#[test]
+fn condition_length_rounds_with_its_interval_and_keeps_the_raw_number() {
+    let stat = Stat {
+        status: pg_compare::StatStatus::Ok,
+        n: 3,
+        mean: Some(99.67),
+        sd: Some(0.805),
+        ci: Some(Interval { lower: 97.67, upper: 101.67, half_width: 2.0 }),
+        rel_precision: Some(2.0 / 99.67),
+        needs_more_dies: false,
+    };
+    let (mean, range) = length_summary(&stat);
+    assert_eq!(mean.get("value").and_then(Value::as_f64), Some(99.67));
+    assert_eq!(mean.get("text").and_then(Value::as_str), Some("100"));
+    assert_eq!(range.as_str(), Some("98~102"));
+    assert_eq!(stat.to_json(Unit::Nm).get("mean"), Some(&mean));
 }
 
 fn astm_json(nm: Option<f64>) -> Value {
@@ -387,6 +402,8 @@ fn image_result_json(s: &Session, e: &ImageEntry) -> Value {
                         .put("intercept", metric(Unit::Nm, p.mean_intercept_nm.value))
                         .put("astm", astm_json(p.mean_intercept_nm.value))
                         .put("ecd", metric(Unit::Nm, p.mean_ecd_nm.value))
+                        .put("area_weighted_ecd", metric(Unit::Nm, p.area_weighted_ecd_nm.value))
+                        .put("uncut_area_nm2", p.uncut_area_nm2)
                         .put("grain_count", p.uncut_grain_count)
                         .build()
                 })
@@ -450,6 +467,7 @@ fn image_result_json(s: &Session, e: &ImageEntry) -> Value {
         )
         .put("case", e.case().map(|c| c.id()))
         .put("case_label", e.case().map(specimen_label))
+        .put("correction", e.correction_json())
         .put("case_by_user", e.decision.case.status == CaseStatus::Manual)
         .put("analysis", e.analysis_kind.code())
         .put("included", e.included())
@@ -549,6 +567,9 @@ fn condition_row(
                     .put("ecd", mean_diff(&x.ecd))
                     .put("ecd_n_ref", x.ecd.n_ref)
                     .put("ecd_n", x.ecd.n_cond)
+                    .put("area_weighted_ecd", mean_diff(&x.area_weighted_ecd))
+                    .put("area_weighted_ecd_n", x.area_weighted_ecd.n_cond)
+                    .put("area_weighted_ecd_n_ref", x.area_weighted_ecd.n_ref)
                     .put(
                         "notes",
                         diff_notes(
@@ -563,6 +584,9 @@ fn condition_row(
                     )
                     .build()
             });
+            let (intercept, intercept_ci) = length_summary(&cs.combined);
+            let (ecd, ecd_ci) = length_summary(&cs.ecd);
+            let (weighted, weighted_ci) = length_summary(&cs.area_weighted_ecd);
             Some(
                 Obj::new()
                     .put("position", pos.code())
@@ -576,10 +600,15 @@ fn condition_row(
                     )
                     .put("n", cs.combined.n)
                     .put("n_missing", expected.saturating_sub(cs.combined.n))
-                    .put("intercept", metric(Unit::Nm, cs.combined.mean))
-                    .put("intercept_ci", ci_text(&cs.combined))
+                    .put("intercept", intercept)
+                    .put("intercept_ci", intercept_ci)
                     .put("astm", astm_json(cs.combined.mean))
-                    .put("ecd", metric(Unit::Nm, cs.ecd.mean))
+                    .put("ecd", ecd)
+                    .put("ecd_ci", ecd_ci)
+                    .put("ecd_n", cs.ecd.n)
+                    .put("area_weighted_ecd", weighted)
+                    .put("area_weighted_ecd_ci", weighted_ci)
+                    .put("area_weighted_ecd_n", cs.area_weighted_ecd.n)
                     .build(),
             )
         })

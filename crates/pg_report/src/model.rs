@@ -396,6 +396,8 @@ pub struct PartRecord {
     pub v_length_nm: f64,
     /// 평균 ECD(nm, 잘리지 않은 grain만).
     pub mean_ecd_nm: Option<f64>,
+    /// 사진·부위별 면적 가중 평균 ECD(nm, 잘린 결정립 제외).
+    pub area_weighted_ecd_nm: Option<f64>,
     /// 평균 ECD에 들어간 grain 수(잘리지 않은 grain).
     pub grain_count: u64,
     /// grain별 기록(잘린 grain 포함). Excel의 'grain별 ECD' 시트와 ECD 분포 그래프에 쓴다.
@@ -417,6 +419,7 @@ impl PartRecord {
             h_length_nm: 0.0,
             v_length_nm: 0.0,
             mean_ecd_nm: None,
+            area_weighted_ecd_nm: None,
             grain_count: 0,
             grains: Vec::new(),
             intercepts: Vec::new(),
@@ -627,7 +630,15 @@ pub struct ImageRecord {
     pub tilt_source: String,
     /// 세로 보정의 근거 문장(장비 정보 원문, 장비 배율, 남은 배율). 옛 자료에는 없다(빈 글자).
     pub tilt_basis: String,
-    /// 프로그램이 곱한 세로 보정 배율(CASE 1은 1, CASE 2는 1/sin 52°를 맞추는 값).
+    /// 단면 관찰각(°). 구버전 입력의 미기록과 52°를 구별한다.
+    pub view_angle_deg: Option<f64>,
+    /// 정면, 공통 또는 사진별 지정.
+    pub view_angle_source: String,
+    /// 목표 세로 배율과 저장 영상에 이미 적용된 배율.
+    pub vertical_target: Option<f64>,
+    /// TIFF 기록 또는 사용자의 답으로 확인한 장비의 세로 배율.
+    pub vertical_device: Option<f64>,
+    /// 프로그램이 실제로 곱한 세로 배율(목표 ÷ 장비).
     pub vertical_scale: f64,
     /// 가로 픽셀 크기(nm/px).
     pub pixel_w_nm: f64,
@@ -701,6 +712,10 @@ impl ImageRecord {
             tilt_correction: TiltCorrection::NotApplied,
             tilt_source: String::new(),
             tilt_basis: String::new(),
+            view_angle_deg: None,
+            view_angle_source: String::new(),
+            vertical_target: None,
+            vertical_device: None,
             vertical_scale: 1.0,
             pixel_w_nm: 1.0,
             pixel_h_nm: 1.0,

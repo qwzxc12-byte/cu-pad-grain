@@ -78,6 +78,13 @@
 .res-contrast {border-top:1px solid var(--line);font-variant-numeric:tabular-nums;overflow-wrap:anywhere;}
 .res-contrast span {font-size:1.12em;font-weight:650;}
 .res-comparisons:empty {display:none;}
+.res-comparisons .ui-section-actions { min-width:0; max-width:100%; }
+.res-comparisons .ui-radios--seg { flex-wrap:wrap; max-width:100%; }
+.res-comparisons legend { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+@media (max-width:460px) {
+  .res-comparisons .ui-radios--seg { display:grid; width:100%; border-radius:10px; }
+  .res-comparisons .ui-section-actions, .res-comparisons .ui-fieldset { width:100%; }
+}
 .res-sync {display:flex;align-items:center;gap:6px;padding:6px 0;cursor:pointer;min-height:36px;}
 .res-table--images tr[aria-current=true] .res-img-name::before {content:"✓ ";font-weight:700;}
 @media(forced-colors:active) { .res-table--images tr[aria-current=true] {outline:2px solid Highlight;outline-offset:-2px;} }

@@ -29,6 +29,8 @@ pub struct ImageRow {
     pub aspect: Option<f64>,
     /// 평균 ECD(nm).
     pub mean_ecd_nm: Option<f64>,
+    /// 사진 하나에서 계산한 면적 가중 ECD(nm).
+    pub area_weighted_ecd_nm: Option<f64>,
     /// grain 수.
     pub grain_count: u64,
     /// 절편 수.
@@ -76,6 +78,8 @@ pub struct ConditionSummary {
     pub aspect: Stat,
     /// 평균 ECD(die 평균의 평균).
     pub ecd: Stat,
+    /// 각 Die의 면적 가중 ECD를 같은 비중으로 평균한다.
+    pub area_weighted_ecd: Stat,
     /// 계산에 들어간 이미지의 grain 수 합.
     pub grain_count: u64,
     /// 계산에 들어간 이미지의 절편 수 합.
@@ -101,6 +105,8 @@ pub struct Comparison {
     pub vertical: Diff,
     /// 평균 ECD의 차이(nm).
     pub ecd: Diff,
+    /// 면적 가중 ECD의 조건 간 차이(nm).
+    pub area_weighted_ecd: Diff,
     /// 설명 문장(합친 평균 절편 길이 기준).
     pub sentences: Vec<Sentence>,
 }
@@ -156,6 +162,7 @@ fn build_row(d: &DieResult, median: Option<f64>, accepted: Option<f64>, tol: f64
         intercepts: d.intercepts,
         aspect,
         mean_ecd_nm: d.mean_ecd_nm,
+        area_weighted_ecd_nm: d.area_weighted_ecd_nm,
         grain_count: d.grain_count,
         intercept_count: d.intercept_count,
         pixel_size_nm: d.pixel_size_nm,
@@ -195,6 +202,9 @@ fn summarize(
     )?;
     let aspect = Stat::compute(&pick(&|r| r.aspect), conf, lim, "세로 대 가로 비")?;
     let ecd = Stat::compute(&pick(&|r| r.mean_ecd_nm), conf, lim, "평균 ECD")?;
+    let area_weighted_ecd = Stat::compute(
+        &pick(&|r| r.area_weighted_ecd_nm), conf, lim, "면적 가중 ECD",
+    )?;
     let mut grain_count: u64 = 0;
     let mut intercept_count = 0.0_f64;
     for r in inc() {
@@ -218,6 +228,7 @@ fn summarize(
         vertical,
         aspect,
         ecd,
+        area_weighted_ecd,
         grain_count,
         intercept_count,
         images: rows,
@@ -317,6 +328,7 @@ fn compare_one(
     let horizontal = d(|x| x.intercepts.horizontal_nm, "가로 평균 절편 길이 차이")?;
     let vertical = d(|x| x.intercepts.vertical_nm, "세로 평균 절편 길이 차이")?;
     let ecd = d(|x| x.mean_ecd_nm, "평균 ECD 차이")?;
+    let area_weighted_ecd = d(|x| x.area_weighted_ecd_nm, "면적 가중 ECD 차이")?;
     let sentences = sentence::diff(
         &c.condition,
         &r.condition,
@@ -332,6 +344,7 @@ fn compare_one(
         horizontal,
         vertical,
         ecd,
+        area_weighted_ecd,
         sentences,
     })
 }
@@ -371,6 +384,7 @@ impl ImageRow {
                     .unwrap_or(Value::Null),
             )
             .put("mean_ecd_nm", opt_nm(self.mean_ecd_nm))
+            .put("area_weighted_ecd_nm", opt_nm(self.area_weighted_ecd_nm))
             .put("grain_count", self.grain_count)
             .put("intercept_count", self.intercept_count)
             .put(
@@ -413,6 +427,7 @@ impl ConditionSummary {
             .put("vertical_nm", self.vertical.to_json(Unit::Nm))
             .put("aspect", self.aspect.to_json(Unit::Ratio))
             .put("ecd_nm", self.ecd.to_json(Unit::Nm))
+            .put("area_weighted_ecd_nm", self.area_weighted_ecd.to_json(Unit::Nm))
             .put("grain_count", self.grain_count)
             .put("intercept_count", self.intercept_count)
             .put(
@@ -434,6 +449,7 @@ impl Comparison {
             .put("horizontal_nm", self.horizontal.to_json(Unit::Nm))
             .put("vertical_nm", self.vertical.to_json(Unit::Nm))
             .put("ecd_nm", self.ecd.to_json(Unit::Nm))
+            .put("area_weighted_ecd_nm", self.area_weighted_ecd.to_json(Unit::Nm))
             .put("sentences", sentences_json(&self.sentences))
             .build()
     }

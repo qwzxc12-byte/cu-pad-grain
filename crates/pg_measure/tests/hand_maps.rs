@@ -61,6 +61,35 @@ const GIYEOK: [&str; 12] = [
 ];
 
 #[test]
+fn area_weighted_ecd_uses_physical_area_and_only_uncut_grains() {
+    let (labels, region) = map_from(&[
+        "cc........",
+        "cc..a.bb..",
+        "cc....bb..",
+        "cc........",
+    ]);
+    // c는 영상 테두리에서 잘렸다. a와 b는 1, 4화소로 면적비가 1:4다.
+    let calc = |height: f64| {
+        ecd(&labels, &region, None, &Scale::new(2.0, height).unwrap()).unwrap()
+    };
+    let e = calc(3.0);
+    let d = (24.0 / std::f64::consts::PI).sqrt();
+    assert_eq!(e.uncut_count, 2);
+    assert_close(e.uncut_area_nm2, 30.0);
+    assert_some_close(e.mean_ecd_nm, 1.5 * d);
+    assert_some_close(e.area_weighted_ecd_nm, 1.8 * d);
+    let double = calc(6.0);
+    assert_close(double.uncut_area_nm2, 60.0);
+    assert_some_close(double.mean_ecd_nm, 1.5 * d * 2.0f64.sqrt());
+    assert_some_close(double.area_weighted_ecd_nm, 1.8 * d * 2.0f64.sqrt());
+
+    let (labels, region) = map_from(&["aaa", "aaa", "aaa"]);
+    let cut = ecd(&labels, &region, None, &Scale::new(1.0, 1.0).unwrap()).unwrap();
+    assert_eq!(cut.uncut_area_nm2, 0.0);
+    assert_eq!(cut.area_weighted_ecd_nm, None);
+}
+
+#[test]
 fn test_line_positions_follow_van_der_corput_order() {
     let (_, region) = map_from(&STRIPES);
 

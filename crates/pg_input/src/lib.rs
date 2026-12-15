@@ -52,7 +52,7 @@ pub use batch::{
 pub use decide::{
     Case, CaseDecision, CaseStatus, CdReading, CdSource, CdUnit, Decision, DeviceAnswer,
     DeviceCorrection, NeededInput, Overrides, Rules, Scale, ScaleStatus, ScanRotation,
-    VerticalCorrection, case2_vertical_factor, decide, read_cd,
+    VerticalCorrection, CASE2_VIEW_DEG, case2_vertical_factor, decide, fib_vertical_factor, read_cd,
 };
 pub use error::InputError;
 pub use format::{SourceFormat, detect_format};

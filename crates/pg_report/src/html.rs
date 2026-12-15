@@ -41,7 +41,7 @@ fn case_desc(c: Case) -> &'static str {
             "정면(90°) 관찰: 이온빔, 스테이지 기울기 52°로 찍은 이미지입니다. 가로·세로 길이를 그대로 씁니다."
         }
         Case::Two => {
-            "52° 비스듬히 관찰: 이온빔, 스테이지 기울기 0°로 찍은 이미지입니다. 높이가 약 0.79배로 찍히므로 세로만 1/sin 52°(약 1.27배)로 늘립니다."
+            "FIB 단면의 세로 길이에 관찰각과 장비 보정을 반영했습니다. 사진별 관찰각과 실제 적용 배율은 이미지별 표에서 확인하세요."
         }
     }
 }
@@ -274,6 +274,7 @@ fn overview_rows(ctx: &Ctx<'_, '_>, cv: &ConditionView, any_joint: bool, out: &m
         let c = find_cond(p, cv.case, pos, &cv.condition);
         let comb = c.and_then(|c| num::stat_set(&c.combined, Unit::Nm));
         let ecd = c.and_then(|c| num::stat_set(&c.ecd, Unit::Nm));
+        let weighted = c.and_then(|c| num::stat_set(&c.area_weighted_ecd, Unit::Nm));
         let _ = write!(
             out,
             "<tr data-case=\"{}\" data-pos=\"{}\" data-cond=\"{}\">",
@@ -311,6 +312,7 @@ fn overview_rows(ctx: &Ctx<'_, '_>, cv: &ConditionView, any_joint: bool, out: &m
         }
         out.push_str(&tdn("astm", &astm(c.and_then(|c| c.combined.mean))));
         out.push_str(&tdn("ecd", &opt_text(&ecd, 0)));
+        out.push_str(&tdn("area_weighted_ecd", &opt_text(&weighted, 0)));
         if any_joint && k == 0 {
             if cv.analysis == AnalysisKind::Joint {
                 let b = find_bond(p, cv.case, &cv.condition);
@@ -366,6 +368,7 @@ fn summary(ctx: &Ctx<'_, '_>, out: &mut String) {
             format!("{} 신뢰구간 (nm)", ctx.conf),
             "ASTM 번호".into(),
             "평균 ECD (nm)".into(),
+            "면적 가중 ECD (nm)".into(),
         ];
         if any_joint {
             heads.extend([
@@ -597,6 +600,9 @@ fn group_section(ctx: &Ctx<'_, '_>, g: &GroupReport, out: &mut String) {
         "추정 정밀도 ± (nm)".to_string(),
         "ASTM 번호".to_string(),
         "평균 ECD (nm)".to_string(),
+        "면적 가중 ECD (nm)".to_string(),
+        format!("면적 가중 ECD {conf} 신뢰구간 (nm)"),
+        "면적 가중 ECD 산출 Die 수".to_string(),
         "가로 (nm)".to_string(),
         "세로 (nm)".to_string(),
         "알림".to_string(),
@@ -609,6 +615,7 @@ fn group_section(ctx: &Ctx<'_, '_>, g: &GroupReport, out: &mut String) {
         let hs = num::stat_set(&c.horizontal, Unit::Nm);
         let vs = num::stat_set(&c.vertical, Unit::Nm);
         let ecd = num::stat_set(&c.ecd, Unit::Nm);
+        let weighted = num::stat_set(&c.area_weighted_ecd, Unit::Nm);
         let _ = write!(
             out,
             "<tr data-case=\"{}\" data-pos=\"{}\" data-cond=\"{}\"><th scope=\"row\">{}{}</th>",
@@ -657,6 +664,9 @@ fn group_section(ctx: &Ctx<'_, '_>, g: &GroupReport, out: &mut String) {
         }
         out.push_str(&tdn("astm", &astm(c.combined.mean)));
         out.push_str(&tdn("ecd", &opt_text(&ecd, 0)));
+        out.push_str(&tdn("area_weighted_ecd", &opt_text(&weighted, 0)));
+        out.push_str(&tdn("area_weighted_ecd_ci", &range_text(&weighted, Unit::Nm)));
+        out.push_str(&tdn("area_weighted_ecd_n", &c.area_weighted_ecd.n.to_string()));
         out.push_str(&tdn("h", &opt_text(&hs, 0)));
         out.push_str(&tdn("v", &opt_text(&vs, 0)));
         let mut note = stat_note(c);
@@ -689,6 +699,8 @@ fn group_section(ctx: &Ctx<'_, '_>, g: &GroupReport, out: &mut String) {
             "가로 차이 (nm)".to_string(),
             "세로 차이 (nm)".to_string(),
             "평균 ECD 차이 (nm)".to_string(),
+            "면적 가중 ECD 차이 (nm)".to_string(),
+            format!("면적 가중 ECD 차이의 {conf} 구간 (nm)"),
         ] {
             out.push_str(&th(&h));
         }
@@ -698,6 +710,7 @@ fn group_section(ctx: &Ctx<'_, '_>, g: &GroupReport, out: &mut String) {
             let dh = num::diff_set(&cmp.horizontal, Unit::Nm);
             let dv = num::diff_set(&cmp.vertical, Unit::Nm);
             let de = num::diff_set(&cmp.ecd, Unit::Nm);
+            let dw = num::diff_set(&cmp.area_weighted_ecd, Unit::Nm);
             let rel = cmp
                 .combined
                 .rel_change
@@ -735,6 +748,8 @@ fn group_section(ctx: &Ctx<'_, '_>, g: &GroupReport, out: &mut String) {
             out.push_str(&tdn("dh", &opt_text(&dh, 0)));
             out.push_str(&tdn("dv", &opt_text(&dv, 0)));
             out.push_str(&tdn("decd", &opt_text(&de, 0)));
+            out.push_str(&tdn("d_area_weighted_ecd", &opt_text(&dw, 0)));
+            out.push_str(&tdn("d_area_weighted_ecd_ci", &range_text(&dw, Unit::Nm)));
             out.push_str("</tr>");
         }
         out.push_str("</tbody></table></div>\n");
@@ -802,7 +817,7 @@ pub(crate) fn group_charts(
         .map(|im| (im.id.as_str(), im))
         .collect();
     let hist = HistogramChart {
-        title: format!("{name} — ECD 분포 (잘리지 않은 grain)"),
+        title: format!("{name} — ECD 분포 (잘리지 않은 grain 개수 기준)"),
         axis_label: "ECD (nm)".into(),
         series: g
             .conditions
@@ -1169,7 +1184,10 @@ fn image_results(ctx: &Ctx<'_, '_>, out: &mut String) {
             "평균 절편 (nm)",
             "ASTM 번호",
             "평균 ECD (nm)",
+            "면적 가중 ECD (nm)",
             "grain 수",
+            "관찰각",
+            "세로 적용 배율",
         ];
         if joint {
             heads.extend(["BIF", "GPD", "계면 void 수", "IVL"]);
@@ -1179,7 +1197,7 @@ fn image_results(ctx: &Ctx<'_, '_>, out: &mut String) {
             out.push_str(&th(h));
         }
         out.push_str("</tr></thead><tbody>");
-        let cols = if joint { 14 } else { 10 };
+        let cols = if joint { 17 } else { 13 };
         for im in &images {
             let no = ctx.number.get(im.id.as_str()).copied().unwrap_or(0);
             if im.parts.is_empty() {
@@ -1219,7 +1237,10 @@ fn image_results(ctx: &Ctx<'_, '_>, out: &mut String) {
                 out.push_str(&tdn("combined", &nm(part.combined_nm)));
                 out.push_str(&tdn("astm", &astm(part.combined_nm)));
                 out.push_str(&tdn("ecd", &nm(part.mean_ecd_nm)));
+                out.push_str(&tdn("area_weighted_ecd", &nm(part.area_weighted_ecd_nm)));
                 out.push_str(&tdn("grains", &part.grain_count.to_string()));
+                out.push_str(&tdn("angle", &angle_text(im)));
+                out.push_str(&tdn("vertical_factor", &num::short(im.vertical_scale)));
                 if k == 0 {
                     if joint {
                         if im.analysis == AnalysisKind::Joint {
@@ -1669,6 +1690,10 @@ fn case_source_text(im: &ImageRecord) -> String {
     }
 }
 
+fn angle_text(im: &ImageRecord) -> String {
+    im.view_angle_deg.map_or_else(|| "미기록".into(), |v| format!("{v}°"))
+}
+
 fn tilt_text(im: &ImageRecord) -> String {
     if im.is_unanalyzed() {
         return "-".to_string();
@@ -1686,7 +1711,11 @@ fn tilt_text(im: &ImageRecord) -> String {
     } else {
         format!("{base} · 근거: {}", im.tilt_source)
     };
-    if (im.vertical_scale - 1.0).abs() > 1e-12 {
+    if let (Some(target), Some(device)) = (im.vertical_target, im.vertical_device) {
+        format!("{base} · {} 관찰각 {} · 목표 ×{} ÷ 장비 ×{} = 적용 ×{}",
+            im.view_angle_source, angle_text(im), num::short(target), num::short(device),
+            num::short(im.vertical_scale))
+    } else if (im.vertical_scale - 1.0).abs() > 1e-12 {
         format!("{base} · 세로 ×{}", num::short(im.vertical_scale))
     } else {
         base

@@ -2,17 +2,17 @@
 
 FIB로 촬영한 구리 패드 단면에서 결정립 크기를 재고, **공정 조건에 따른 차이가 판독 방법을 바꿔도 유지되는지** 확인하는 로컬 분석기다. 주 지표는 평균 절편 길이(nm)다. 결정립 수·등가원지름(ECD) 분포와 접합부 지표는 각각의 근거와 함께 해석한다.
 
-**Cu Grain 0.4.38 · Windows x64**
+**Cu Grain 0.4.39 · Windows x64**
 
-[R3 포함 전체판](https://github.com/qwzxc12-byte/cu-pad-grain/releases/download/v0.4.38/Cu-grain-0.4.38-windows-x64.zip) · [기존 설치용 업데이트](https://github.com/qwzxc12-byte/cu-pad-grain/releases/download/v0.4.38/Cu-grain-0.4.38-update-windows-x64.zip) · [릴리스와 SHA-256](https://github.com/qwzxc12-byte/cu-pad-grain/releases/tag/v0.4.38)
+[R3 포함 전체판](https://github.com/qwzxc12-byte/cu-pad-grain/releases/download/v0.4.39/Cu-grain-0.4.39-windows-x64.zip) · [기존 설치용 업데이트](https://github.com/qwzxc12-byte/cu-pad-grain/releases/download/v0.4.39/Cu-grain-0.4.39-update-windows-x64.zip) · [릴리스와 SHA-256](https://github.com/qwzxc12-byte/cu-pad-grain/releases/tag/v0.4.39)
 
-압축을 풀고 `cu-pad-grain-0.4.38.exe`를 연다. AI는 별도 Python 환경과 CUDA GPU가 필요하다. GPU가 없는 PC에서는 ROI 확인 단계에서 **Canny**를 직접 선택할 수 있다.
+압축을 풀고 `cu-pad-grain-0.4.39.exe`를 연다. AI는 별도 Python 환경과 CUDA GPU가 필요하다. GPU가 없는 PC에서는 ROI 확인 단계에서 **Canny**를 직접 선택할 수 있다.
 
-[실행과 업데이트](docs/0.4.38-Windows.md) · [화면·데이터 연결 검증과 한계](docs/0.4.38-UI-검증.md) · [이전 검증](docs/0.4.33-검증-결과.md) · [측정 목표와 후속 실험](docs/종합점검-2026-12-14.md) · [경계 한 칸과 측정값](docs/결정립-측정-검산.html)
+[실행과 업데이트](docs/0.4.39-Windows.md) · [면적 가중 ECD와 FIB 보정 검증](docs/0.4.39-측정-검증.md) · [화면·데이터 연결 검증과 한계](docs/0.4.38-UI-검증.md) · [이전 검증](docs/0.4.33-검증-결과.md) · [측정 목표와 후속 실험](docs/종합점검-2026-12-14.md) · [경계 한 칸과 측정값](docs/결정립-측정-검산.html)
 
 | 구분 | 현재 상태 |
 |---|---|
-| 프로그램 | 0.4.38은 기존 R3 검토판의 측정·검수·보고서 흐름을 개선했다. 버전 번호는 앱과 연구 단계를 구분해 사용한다. |
+| 프로그램 | 0.4.39는 개수 평균 ECD와 면적 가중 ECD를 함께 산출하고 FIB 단면 관찰각을 공통 또는 사진별로 지정할 수 있다. |
 | 기본 경계 인식 | 두 CASE 모두 **R3 DS 384 + 영역 쌍 병합(0.40)**으로 시작한다. 가중치는 실행 파일 옆 `cu-ds-model/checkpoints/r3-ds384.pt`에 둔다. |
 | 직접 바꾸려면 | ROI 확인에서 **경계 검출 방법과 가중치 변경**을 연다. 한 CASE의 선택은 그 CASE의 모든 조건에 적용된다. 별도로 보유한 0.4.33 가중치도 선택할 수 있다. |
 | 설정의 수명 | 단계 이동 시 적용한 설정을 유지한다. **모두 지우기** 또는 새 세션에서 R3로 돌아간다. 파일이나 GPU가 없을 때 자동으로 다른 모델을 선택하지 않는다. |
@@ -20,6 +20,21 @@ FIB로 촬영한 구리 패드 단면에서 결정립 크기를 재고, **공정
 | 데이터 연결 | 사진별 조건·Die를 묶어서 저장한다. 기준 조건과 분석 설정을 결과에서 확인한다. 다른 창에서 결과가 바뀌면 저장을 중지한다. 새 분석에서 제외된 수동 대조는 JSON에 구분해 남긴다. |
 
 [출처별 비교](research/cu-study/v37/SOURCES.md)에서 기존 7편은 0.4.33이 우세했고 신규 3편은 R3가 우세했다. 처음 보는 사진에 대한 비교를 우선해 R3를 기본으로 선택했다. 시료별 신뢰성과 적합성은 동일 조건의 수동 측정으로 확인한다.
+
+## 0.4.39 측정과 가중치
+
+**입력 → CASE 2 → FIB 세로 보정**에서 단면과 빔 사이의 각도를 정한다. 정면은 90°, 기본값은 52°다. 장비가 보정하지 않은 영상에서 세로 배율은 30°일 때 2, 52°일 때 약 1.269, 90°일 때 1이다. 스테이지 기울기와 관찰각은 다른 값이다. 이미 보정된 사진은 장비 보정 상태를 확인한다. 가로 길이는 유지한다.
+
+**결과**에서 잘리지 않은 결정립의 개수 평균과 면적 가중 ECD를 동시에 읽는다. 면적 가중 ECD는 한 사진의 같은 부위에서 `Σ(면적 × ECD) / Σ면적`으로 계산하고 조건별로는 각 Die를 같은 비중으로 평균한다. 조건 차이 요약에서 세 지표를 전환할 수 있다. Excel **grain별 ECD**의 가중 기여분을 사진·부위별로 합산해 검산한다.
+
+기본 R3 가중치 파일을 [Git LFS](dist/cu-ds-model/checkpoints/r3-ds384.pt)와 전체판 ZIP으로 제공한다. 소스 체크아웃에서는 Git LFS가 설치된 환경에서 저장소 루트의 다음 명령으로 실제 파일을 받는다.
+
+```powershell
+git lfs pull --include="dist/cu-ds-model/checkpoints/r3-ds384.pt"
+Get-FileHash -Algorithm SHA256 -LiteralPath .\dist\cu-ds-model\checkpoints\r3-ds384.pt
+```
+
+실제 파일은 260,604,323바이트이며 SHA-256은 `8fd592b7127aec6eb057455bf4aad46b26ccfa147d7171175f87704993e8db9f`다. 실행만 하려면 R3 포함 전체판을 사용한다.
 
 ## 사용 순서
 

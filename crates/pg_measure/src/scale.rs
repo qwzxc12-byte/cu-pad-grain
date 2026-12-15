@@ -7,7 +7,7 @@ use crate::lines::Dir;
 ///
 /// 가로 길이 = 화소 수 x `px_w_nm`, 세로 길이 = 화소 수 x `px_h_nm`,
 /// 넓이 = 화소 수 x `px_w_nm` x `px_h_nm`로 쓴다.
-/// CASE 2(52° 비스듬히 관찰)의 세로 보정(1/sin 52°)은 호출자가 `px_h_nm`에 미리 곱해 넣는다.
+/// CASE 2의 관찰각에 따른 세로 보정은 호출자가 `px_h_nm`에 미리 곱해 넣는다.
 /// 이 crate는 보정을 더 곱하지 않으므로 보정은 한 번만 들어간다.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Scale {

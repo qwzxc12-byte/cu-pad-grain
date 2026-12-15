@@ -14,6 +14,7 @@ pub struct TrainingImage {
     gray: Arc<Gray8>,
     analysis: Option<Arc<ImageAnalysis>>,
     scale: (Option<f64>, Option<f64>),
+    correction: Option<Value>,
     voids: Option<Arc<BondVoidDetection>>,
     revision: String,
     analysis_method: Option<String>,
@@ -37,6 +38,7 @@ impl Session {
         Ok(TrainingImage {
             gray: entry.gray.clone(),
             scale: (Some(analysis.scale.px_w_nm), Some(analysis.scale.px_h_nm)),
+            correction: Some(entry.correction_json()),
             analysis: Some(analysis),
             voids: entry.current_voids().cloned(),
             revision,
@@ -67,7 +69,7 @@ impl TrainingImage {
         let decision = pg_input::decide(&image.meta, &Default::default(), &Default::default());
         let revision = pg_input::sha256_hex(format!("manual-cu-v1/{}", image.fingerprint).as_bytes());
         Ok(Self { gray: Arc::new(image.image), scale: (decision.scale.px_w_nm,decision.scale.px_h_nm),
-            analysis:None, voids:None, analysis_method:None, revision, fingerprint:image.fingerprint, filename:name.to_owned(),
+            analysis:None, correction:None, voids:None, analysis_method:None, revision, fingerprint:image.fingerprint, filename:name.to_owned(),
             condition:String::new(), synthetic:image.meta.synthetic_sample, version:version.to_owned() })
     }
 
@@ -116,6 +118,7 @@ impl TrainingImage {
         let crop = self.crop(bounds)?;
         let meta = Obj::new().put("revision", &self.revision)
             .put("manual",self.analysis.is_none()).put("px_w_nm",self.scale.0).put("px_h_nm",self.scale.1)
+            .put_opt("correction", self.correction.clone())
             .put("original_sha256", &self.fingerprint)
             .put("image_pixels_sha256", self.pixel_identity())
             .put("condition", &self.condition).put("synthetic", self.synthetic)
@@ -250,6 +253,7 @@ impl TrainingImage {
             .put("annotation_protocol","cu-ion-manual-v1").put("reference_doi","10.3390/nano16211424")
             .put("label_target", "grain_boundaries")
             .put("px_w_nm",axis("px_w_nm",self.scale.0)?).put("px_h_nm",axis("px_h_nm",self.scale.1)?)
+            .put_opt("correction", self.correction.clone())
             .put_opt("bond", bond).put("void_mask_from_analysis", self.voids.is_some())
             .put("analysis_revision", &self.revision).put("app_version", &self.version).build();
         add("sample.json", metadata.to_json_pretty().as_bytes())?;

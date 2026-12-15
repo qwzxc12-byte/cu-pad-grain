@@ -103,14 +103,19 @@ async function review(state,v){
         const failed=images.length-ok-excluded;
         const pending=images.filter(a=>a.included&&(a.line?.pending||a.unchecked?.length||a.scale_note)).length;
         const config=r.edge_sensitivity;
+        const fib=images.filter(im=>im.included && im.case==="case2" && im.correction);
+        const angles=[...new Set(fib.map(im=>im.correction.view_angle_deg))].sort((a,b)=>a-b);
+        const nm = metric => metric?.value==null ? "미산출" : metric.text+" nm";
         const models=Object.keys(config.methods||{}).map(k=>k.toUpperCase().replace("CASE","CASE ")+" · "+boundaryDescription(config,k));
         const summary=(r.conditions||[]).map(c=>{
             const parts=c.parts||[];
             const allReference=parts.length && parts.every(p=>p.is_reference);
             return h("div",{class:"rep-condition"},
                 h("strong",{text:[c.name,c.case_label,c.analysis_label,allReference&&"기준 조건"].filter(Boolean).join(" · ")}),
-                h("span",{text:parts.map(p=>p.label+" "+(p.intercept?.value==null?"미산출":p.intercept.text+" nm")
-                    +(p.is_reference&&!allReference?" (기준 조건)":"")).join(" · ")||"미산출"}));
+                h("div",{},parts.length ? parts.map(p=>h("div",{
+                    text:p.label+" "+nm(p.intercept)+(p.is_reference&&!allReference?" (기준 조건)":"")+
+                        " · 평균 ECD "+nm(p.ecd)+" · 면적 가중 ECD "+nm(p.area_weighted_ecd)
+                })) : "미산출"));
         });
         state.review={ok};
         state.overview.replaceChildren(state.ctx.ui.section({title:"저장할 결과 · 기록 "+state.version,
@@ -118,7 +123,8 @@ async function review(state,v){
             r.changes ? h("p",{class:"rep-caution review-memo", text:r.changes}) : null,
             pending?h("p",{class:"rep-caution",text:"장비 보정 또는 영역·접합선 미확인 "+pending+"장 · 보고서에 검토 상태가 함께 기록됩니다."}):null,
             failed?h("p",{class:"rep-caution",text:ok?"미산출 "+failed+"장은 비교값에서 빠집니다.":"측정에 성공한 사진이 없습니다. 결과에서 실패 원인을 확인하세요."}):null,
-            summary.length?h("h3",{text:"평균 절편 길이"}):null,summary,
+            fib.length?h("p",{text:"FIB 관찰각 "+angles.map(a=>a+"°").join(", ")+" · "+fib.length+"장 · 사진별 세로 보정 배율은 이미지별 표에 기록됩니다."}):null,
+            summary.length?h("h3",{text:"평균 절편 길이와 ECD"}):null,summary,
             manual.rows?.length?h("p",{class:"review-memo",text:"동일 시험선 수동 대조 "+manual.rows.length+"건 포함"}):null,
             manual.inactive?.length?h("p",{class:"rep-caution",text:"이전 설정의 대조 "+manual.inactive.length+"건은 보고서에 포함하지 않습니다."}):null,
             manual.rows?.length || manual.inactive?.length ? state.ctx.ui.button("대조 기록 JSON 저장",()=>downloadReview(state.version, manual)) : null,

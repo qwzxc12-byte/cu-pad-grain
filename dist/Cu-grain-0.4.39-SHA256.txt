@@ -1,0 +1,9 @@
+a777101d084e7c05cb456bf9c0d368acf478fab30824df4a9e58fe26163f017a  Cu-grain-0.4.39-windows-x64.zip
+e3b20e8e91bbad20f2bb961345fca8eaa38adf2c1250798caf5f6b7b8de02df8  Cu-grain-0.4.39-update-windows-x64.zip
+f43bbe1fdc92121179cfde0571cbf4f0a6acd918fccf929f4779dac9a65f8157  cu-pad-grain-0.4.39.exe
+a5887e5c4165667dc31809dff3b2898c5eeca9d3ef707af5bec47ff1c6cf5cd7  cu-grain-preprocess-0.4.39.exe
+899374a5e3055228a1b054d68062f6e1487b04563ba5bc2627631119665daa3c  Cu-grain-training-0.4.39.cmd
+a7ab2ed76409345ccd02787b3ae8f25d41f7ff72cad8622526056994576e61a7  사용안내.md
+c9502ee45e93b7c81a42addcf8c131e8ecd3e7a34ffea00ca2ee61876a9d0363  tools/setup_cu_python.ps1
+0fef1715aaf07af1df725f6266f37d6889df42e647b126f64283038c10533d42  tools/requirements-cu128.txt
+8fd592b7127aec6eb057455bf4aad46b26ccfa147d7171175f87704993e8db9f  cu-ds-model/checkpoints/r3-ds384.pt

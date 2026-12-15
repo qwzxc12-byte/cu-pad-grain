@@ -91,7 +91,7 @@ impl Session {
             sources.push_str(&format!("{id:?}{:?}", im.fingerprint));
             included.push(if im.included() { '1' } else { '0' });
             names.push_str(&format!("{:?}{:?}", self.condition_name_of(im.condition.as_deref()), self.die_ids.get(id)));
-            scale.push_str(&format!("{:?}{:?}{:?}", im.case(), im.analysis_kind, im.px()));
+            scale.push_str(&format!("{:?}{:?}{}", im.case(), im.analysis_kind, im.correction_json().to_json()));
             regions.push_str(&format!("{:?}{:?}{:?}", im.outline().pts, im.cut_edges,
                 im.bond_line().map(|l| (l.y0, l.slope))));
             if let Some(case) = im.case() { cases.insert(case); }

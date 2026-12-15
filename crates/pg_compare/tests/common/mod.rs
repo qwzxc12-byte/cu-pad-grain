@@ -44,6 +44,7 @@ pub fn dies() -> Vec<DieResult> {
                 vertical_nm: r.v,
             },
             mean_ecd_nm: r.ecd,
+            area_weighted_ecd_nm: None,
             grain_count: r.grains,
             intercept_count: r.icount,
             pixel_size_nm: r.px,

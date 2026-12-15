@@ -461,6 +461,74 @@ fn auto_case2_accepts_an_optional_correction_but_does_not_require_one() {
 }
 
 #[test]
+fn fib_angles_apply_only_to_case2_and_keep_individual_choices() {
+    let mut s = session();
+    let a = s.upload(&small(11, false, true), "a.tif", "").unwrap();
+    let b = s.upload(&small(12, false, true), "b.tif", "").unwrap();
+    let front = s.upload(&small(13, true, false), "front.tif", "").unwrap();
+    let base = s.images[&a].px().unwrap().0;
+    let original = s.images[&front].px();
+    let key = s.view().get("input_key").cloned();
+    for bad in [0.0, -15.0, 90.001, f64::NAN, f64::INFINITY, 1e-14] {
+        assert!(s.set_fib_angle(None, Some(bad)).is_err());
+    }
+    assert!(s.set_fib_angle(Some(&front), Some(45.0)).is_err());
+    assert_eq!(s.view().get("input_key").cloned(), key);
+    assert_eq!(s.set_fib_angle(None, Some(30.0)).unwrap(), 2);
+    assert_ne!(s.view().get("input_key").cloned(), key);
+    assert!((s.images[&a].px().unwrap().1 / base - 2.0).abs() < 1e-12);
+    assert_eq!(s.images[&a].px().unwrap().0, base);
+    assert_eq!(s.set_fib_angle(Some(&a), Some(90.0)).unwrap(), 1);
+    assert_eq!(s.set_fib_angle(None, Some(45.5)).unwrap(), 1);
+    assert_eq!(s.images[&a].px(), Some((base, base)));
+    assert_eq!(s.images[&b].decision.vertical.view_angle_deg, Some(45.5));
+    assert_eq!(s.images[&front].px(), original);
+    let next = s.upload(&small(14, false, true), "added.tif", "").unwrap();
+    assert_eq!(s.images[&next].decision.vertical.view_angle_deg, Some(45.5));
+    s.set_device_answer(Some(&b), Some(pg_input::DeviceAnswer::Yes)).unwrap();
+    s.set_fib_angle(Some(&a), None).unwrap();
+    assert_eq!(s.images[&a].decision.vertical.view_angle_deg, Some(45.5));
+    assert_eq!(s.set_fib_angle(None, None).unwrap(), 3);
+    assert_eq!(s.images[&a].decision.vertical.view_angle_deg, Some(52.0));
+    assert_eq!(s.images[&b].decision.vertical.factor, 1.0);
+    assert!(s.images[&b].decision.vertical.target > 1.0);
+    s.set_fib_angle(None, Some(70.0)).unwrap();
+    s.clear_images().unwrap();
+    assert_eq!(s.rules.fib_angle_deg, pg_input::CASE2_VIEW_DEG);
+}
+
+#[test]
+fn fib_change_remeasures_only_the_image_with_a_new_scale() {
+    let mut s = session();
+    let a = s.upload(&small(11, false, true), "a.tif", "").unwrap();
+    let b = s.upload(&small(12, false, true), "b.tif", "").unwrap();
+    s.set_fib_angle(Some(&a), Some(90.0)).unwrap();
+    s.start_roi().unwrap();
+    assert!(s.set_fib_angle(None, Some(30.0)).is_err());
+    s.start_analysis().unwrap();
+    s.run_pending_jobs();
+    s.note_result_request();
+    assert_eq!(s.pending_count(), 0);
+    assert!(s.set_fib_angle(Some(&b), Some(30.0)).is_err());
+    let previous = s.desired_key(&s.images[&b]).unwrap();
+    let locked = s.desired_key(&s.images[&a]).unwrap();
+    s.back_to_collect().unwrap();
+    s.set_fib_angle(None, Some(30.0)).unwrap();
+    s.start_roi().unwrap();
+    s.start_analysis().unwrap();
+    assert_eq!(s.desired_key(&s.images[&a]).as_deref(), Some(locked.as_str()));
+    assert_ne!(s.desired_key(&s.images[&b]).as_deref(), Some(previous.as_str()));
+    assert_eq!(s.pending_count(), 1);
+    s.run_pending_jobs();
+    s.note_result_request();
+    assert!(s.change_summary().contains("축척"));
+    let raw = s.report_input(0).unwrap().to_json();
+    assert!(raw.contains("area_weighted_ecd_nm"));
+    assert!(raw.contains("관찰각 30°"));
+    assert!(raw.contains("관찰각 90°"));
+}
+
+#[test]
 fn mixed_bond_availability_keeps_distinct_references_and_records_changes() {
     use pg_base::Value;
     let mut s = session();

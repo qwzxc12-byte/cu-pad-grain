@@ -121,6 +121,33 @@ fn case2_vertical_factor_is_applied_exactly_once() {
 }
 
 #[test]
+fn custom_fib_angle_is_not_the_stage_or_device_angle() {
+    for degrees in [-52.0, 0.0, 90.1, f64::NAN, f64::INFINITY] {
+        assert!(pg_input::fib_vertical_factor(degrees).is_none());
+    }
+    let spec2 = spec(SampleCase::Case2);
+    let bytes = tiff_edited(&spec2, |ini| {
+        let ini = insert_after_section(ini, "IBeam", "TiltCorrectionIsOn=yes");
+        insert_after_section(ini, "IBeam", &format!("TiltCorrectionAngle={}", 30f64.to_radians()))
+    });
+    let (image, _) = decide_default(&bytes);
+    for theta in [30.0_f64, 38.0, 45.0, 52.0, 60.0, 90.0] {
+        let rules = Rules { fib_angle_deg: theta, ..Rules::default() };
+        let d = decide(&image.meta, &Overrides::default(), &rules);
+        assert_eq!(d.case.case, Some(Case::Case2));
+        assert_eq!(d.vertical.view_angle_deg, Some(theta));
+        let ratio = d.scale.px_h_nm.unwrap() / d.scale.px_w_nm.unwrap();
+        assert!(close(ratio, 30f64.to_radians().cos() / theta.to_radians().sin()));
+        assert!(close(d.vertical.device_factor * ratio, 1.0 / theta.to_radians().sin()));
+    }
+    let (front, _) = decide_default(&sample_fei_tiff(&spec(SampleCase::Case1)));
+    let custom = Overrides { fib_angle_deg: Some(45.0), ..Overrides::default() };
+    let face = decide(&front.meta, &custom, &Rules::default());
+    assert_eq!(face.vertical.view_angle_deg, Some(90.0));
+    assert_eq!(face.vertical.target, 1.0);
+}
+
+#[test]
 fn device_tilt_correction_leaves_only_the_remaining_factor() {
     let spec2 = spec(SampleCase::Case2);
     let with_correction = |angle_rad: f64| {

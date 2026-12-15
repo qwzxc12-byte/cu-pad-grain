@@ -23,7 +23,7 @@ def verify(directory):
         nonlocal checked
         value = row[column]
         if expected is None:
-            assert value in (None, "-", "—"), (column, value)
+            assert value in (None, "-", "—", "미산출"), (column, value)
         elif isinstance(expected, (int, float)):
             assert isinstance(value, (int, float)) and math.isclose(
                 value, expected, rel_tol=1e-12, abs_tol=1e-12
@@ -33,7 +33,8 @@ def verify(directory):
         checked += 1
 
     def metrics(row, part, bond, length):
-        for name, field in [(length, "intercept"), ("평균 ECD (nm)", "ecd"), ("ASTM 번호", "astm")]:
+        for name, field in [(length, "intercept"), ("평균 ECD (nm)", "ecd"),
+                            ("면적 가중 ECD (nm)", "area_weighted_ecd"), ("ASTM 번호", "astm")]:
             compare(row, name, (part.get(field) or {}).get("value"))
         for field in ("BIF", "GPD", "IVL"):
             compare(row, field, ((bond or {}).get(field.lower()) or {}).get("value"))
@@ -44,6 +45,10 @@ def verify(directory):
         images = rows(book["이미지별"])
         summary = rows(book["결과 요약"])
         conditions = rows(book["조건 요약"])
+        grains = {}
+        for grain in rows(book["grain별 ECD"]):
+            grains.setdefault((grain["이미지 id"], grain["부위"]), []).append(grain)
+        weighted = {}
         assert len(images) == sum(len(im["parts"]) for im in result["images"])
         assert len(summary) == sum(len(group["parts"]) for group in result["conditions"])
         for im in result["images"]:
@@ -52,6 +57,37 @@ def verify(directory):
                 compare(row, "파일 이름", im["file_name"])
                 compare(row, "조건", im["condition_name"])
                 compare(row, "grain 수", part["grain_count"])
+                correction = im["correction"]
+                compare(row, "관찰각 (°)", correction["view_angle_deg"])
+                source = "정면" if im["case"] == "case1" else "사진별" if correction["individual"] else "공통"
+                compare(row, "관찰각 출처", source)
+                target = 1 / math.sin(math.radians(row["관찰각 (°)"]))
+                compare(row, "목표 세로 배율", target)
+                compare(row, "장비 세로 배율", correction["device_factor"])
+                compare(row, "세로 보정 배율", target / correction["device_factor"])
+                compare(row, "픽셀 가로 (nm/px)", correction["px_w_nm"])
+                compare(row, "픽셀 세로 (nm/px, 보정 포함)", correction["px_h_nm"])
+                # 부위별 원자료에서 직접 계산한다. 잘린 grain은 가중치와 기여분도 비워 둔다.
+                points = grains.get((im["ref"], part["label"]), [])
+                complete = [g for g in points if g["잘림 (분포·평균에서 뺌)"] == "아니오"]
+                assert len(complete) == part["grain_count"]
+                area = math.fsum(g["넓이 (nm²)"] for g in complete)
+                assert math.isclose(area, part["uncut_area_nm2"], rel_tol=1e-12)
+                for g in points:
+                    diameter = math.sqrt(4 * g["넓이 (nm²)"] / math.pi)
+                    compare(g, "ECD (nm)", diameter)
+                    w = g["넓이 (nm²)"] / area if g["잘림 (분포·평균에서 뺌)"] == "아니오" else None
+                    compare(g, "면적 비중", w)
+                    compare(g, "가중 기여분 (nm)", w * diameter if w is not None else None)
+                if complete:
+                    assert math.isclose(math.fsum(g["면적 비중"] for g in complete), 1, rel_tol=1e-12)
+                    one = math.fsum(g["가중 기여분 (nm)"] for g in complete)
+                    compare(row, "면적 가중 ECD (nm)", one)
+                    compare(row, "평균 ECD (nm)", math.fsum(g["ECD (nm)"] for g in complete) / len(complete))
+                    if im["included"]:
+                        weighted.setdefault((im["condition_name"], im["case"], part["label"]), []).append(one)
+                else:
+                    assert part["area_weighted_ecd"] is None and part["ecd"] is None
                 assert "Die ID " + im["die_id"] in row["확인 기록"]
                 metrics(row, part, im["bond"], "평균 절편 합친 값 (nm)")
         for group in result["conditions"]:
@@ -64,6 +100,13 @@ def verify(directory):
                 compare(row, "기준 조건", "공정 B")
                 diff = part.get("comparison")
                 compare(row, "기준 대비 차이 (nm)", diff["intercept"]["value"] if diff else None)
+                calculated = weighted.get((group["name"], group["case"], part["label"]), [])
+                compare(row, "면적 가중 ECD 산출 Die 수", len(calculated))
+                avg = math.fsum(calculated) / len(calculated) if calculated else None
+                compare(row, "면적 가중 ECD (nm)", avg)
+                ref = weighted.get((row["기준 조건"], group["case"], part["label"]), [])
+                delta = avg - math.fsum(ref) / len(ref) if diff and ref and avg is not None else None
+                compare(row, "면적 가중 ECD 차이 (nm)", delta)
                 values = [p["intercept"]["value"] for im in result["images"]
                           if im["condition_name"] == group["name"] for p in im["parts"]
                           if p["position"] == part["position"]]

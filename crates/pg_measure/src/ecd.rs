@@ -42,6 +42,10 @@ pub struct EcdResult {
     pub uncut_ecd_sum_nm: f64,
     /// 잘리지 않은 grain의 평균 ECD(nm). 잘리지 않은 grain이 없으면 `None`.
     pub mean_ecd_nm: Option<f64>,
+    /// 잘리지 않은 결정립들의 실제 면적 합(nm²). 면적 가중 평균의 분모다.
+    pub uncut_area_nm2: f64,
+    /// 같은 부위 안에서 면적으로 가중한 ECD(nm). 유효한 결정립이 없으면 미산출.
+    pub area_weighted_ecd_nm: Option<f64>,
 }
 
 impl EcdResult {
@@ -170,6 +174,8 @@ pub(crate) fn ecd_core(
     let mut grains = Vec::with_capacity(n);
     let mut uncut_count = 0usize;
     let mut uncut_ecd_sum_nm = 0.0f64;
+    let mut uncut_pixels = 0u64;
+    let mut weighted_sum = 0.0;
     for (g, &label) in index.labels().iter().enumerate() {
         let area_px = area[g];
         let count = area_px as f64;
@@ -178,6 +184,10 @@ pub(crate) fn ecd_core(
         if !is_cut[g] {
             uncut_count += 1;
             uncut_ecd_sum_nm += ecd_nm;
+            // 같은 사진에서는 모든 결정립의 보정 화소 면적이 같아 가중치 비율에서 소거된다.
+            // ECD 자체에는 가로·세로 화소 크기를 모두 반영한다.
+            uncut_pixels += area_px;
+            weighted_sum += count * ecd_nm;
         }
         grains.push(GrainRecord {
             label,
@@ -199,5 +209,7 @@ pub(crate) fn ecd_core(
         uncut_count,
         uncut_ecd_sum_nm,
         mean_ecd_nm,
+        uncut_area_nm2: uncut_pixels as f64 * px_area,
+        area_weighted_ecd_nm: (uncut_pixels > 0).then(|| weighted_sum / uncut_pixels as f64),
     }
 }

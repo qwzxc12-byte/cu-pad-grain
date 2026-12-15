@@ -186,6 +186,13 @@ impl Gen {
         }
         p.grain_count = uncut;
         p.mean_ecd_nm = (uncut > 0).then(|| sum / uncut as f64);
+        let mut area = 0.0;
+        let mut moment = 0.0;
+        for g in p.grains.iter().filter(|g| !g.cut) {
+            area += g.area_nm2;
+            moment += g.area_nm2 * g.ecd_nm;
+        }
+        p.area_weighted_ecd_nm = (area > 0.0).then(|| moment / area);
         for line in 0..4u32 {
             for (dir, len) in [(Direction::Horizontal, h), (Direction::Vertical, v)] {
                 for j in 0..5 {
@@ -222,6 +229,10 @@ impl Gen {
             1.0
         };
         im.pixel_h_nm = 2.5 * im.vertical_scale;
+        im.view_angle_deg = Some(if case == Case::Two { 52.0 } else { 90.0 });
+        im.view_angle_source = if case == Case::Two { "공통" } else { "정면" }.into();
+        im.vertical_target = Some(im.vertical_scale);
+        im.vertical_device = Some(1.0);
         im.capture = CaptureInfo {
             acquired_at: Some(format!("2026-11-20 09:{:02}:00", minute % 60)),
             instrument: Some("Helios 5 (합성)".into()),

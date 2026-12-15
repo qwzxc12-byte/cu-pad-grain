@@ -404,6 +404,27 @@ impl ImageEntry {
         self.decision.case.case
     }
 
+    /// 스테이지 기울기·단면 관찰각·장비 배율을 구분해 모든 단계에 같은 값을 제공한다.
+    pub fn correction_json(&self) -> Value {
+        let d = &self.decision;
+        let v = &d.vertical;
+        Obj::new()
+            .put("view_angle_deg", v.view_angle_deg)
+            .put("individual", self.case() == Some(Case::Case2) && self.overrides.fib_angle_deg.is_some())
+            .put("stage_tilt_deg", d.case.tilt_deg)
+            .put("device_angle_deg", v.device_angle_deg)
+            .put("device_factor", v.device_factor)
+            .put("target", v.target)
+            .put("factor", v.factor)
+            .put("device", v.device.label())
+            .put("device_code", v.device.id())
+            .put("unverified", v.unverified)
+            .put("provisional", v.provisional)
+            .put("px_w_nm", d.scale.px_w_nm)
+            .put("px_h_nm", d.scale.px_h_nm)
+            .build()
+    }
+
     /// 최종 화소 크기(가로, 세로 nm/px). 세로 보정이 이미 들어 있다.
     pub fn px(&self) -> Option<(f64, f64)> {
         match (self.decision.scale.px_w_nm, self.decision.scale.px_h_nm) {

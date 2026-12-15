@@ -45,6 +45,60 @@ async function widths(p) {
     }
 }
 
+async function fibAngles(p, baseline) {
+    const first=baseline.images[0];
+    const panel=p.locator(".in-fib");
+    const common=panel.locator(":scope > .in-angle-row input");
+    const row=panel.locator('.in-angles [data-ref="'+first.ref+'"]');
+    const modify=async (control,value)=>{
+        await control.fill(String(value));
+        const [resp]=await Promise.all([reply(p,"/api/fib-angle","POST"),control.press("Enter")]);
+        const data=await resp.json();
+        await paint(p);
+        return data.view;
+    };
+    assert.equal(await common.inputValue(),"52");
+    for(const bad of ["0","91","-1",""]) {
+        await common.fill(bad);
+        assert.equal(await common.getAttribute("aria-invalid"),"true");
+        assert(await button(panel.locator(":scope > .in-angle-row"),"적용").isDisabled());
+    }
+    await button(p,"다음").click();
+    assert.equal((await view(p)).stage,"collect");
+    assert(await common.evaluate(i=>i===document.activeElement));
+    await common.press("Escape");
+    assert.equal(await common.inputValue(),"52");
+    await p.route("**/api/fib-angle", route=>route.fulfill({
+        status:503,json:{error:{code:"unavailable",message:"합성 관찰각 저장 장애"}}
+    }),{times:1});
+    await common.fill("30");
+    await Promise.all([reply(p,"/api/fib-angle","POST",503),common.press("Enter")]);
+    await panel.getByText(/저장되지 않았습니다/).waitFor();
+    assert.equal((await view(p)).fib_angle_deg,52);
+    assert.equal(await common.inputValue(),"30");
+    const changed=await modify(common,30);
+    assert(changed.images.every(im=>Math.abs(im.pixel.h_nm/im.pixel.w_nm-2)<1e-12));
+    await panel.locator("summary").click();
+    const own=await modify(row.locator("input"),90);
+    const image=v=>v.images.find(im=>im.ref===first.ref);
+    assert.equal(image(own).pixel.h_nm,first.pixel.w_nm);
+    assert.equal(image(own).correction.individual,true);
+    const next=await modify(common,45.5);
+    assert.equal(image(next).correction.view_angle_deg,90);
+    assert(next.images.filter(im=>im.ref!==first.ref).every(im=>im.correction.view_angle_deg===45.5));
+    const [restored]=await Promise.all([reply(p,"/api/fib-angle","POST"),button(row,"공통값 사용").click()]);
+    assert.equal(image((await restored.json()).view).correction.individual,false);
+    const reset=await Promise.all([reply(p,"/api/fib-angle","POST"),button(panel,"52° 기본값").click()]);
+    assert.equal((await reset[0].json()).view.fib_angle_deg,52);
+    await modify(row.locator("input"),30);
+    assert((await row.innerText()).includes("세로 적용 ×2.0000"));
+    await widths(p);
+    await panel.locator("summary").click();
+    // [다음]에 미적용 공통값도 저장하되 이미 별도 지정한 사진은 보존한다.
+    await common.fill("60");
+    return first.ref;
+}
+
 async function input(p) {
     const paths = joint
         ? [1,2,3,4].map(k => fixture("CASE1 십자 접합 void", k < 3 ? "조건 A void 적음" : "조건 B void 많음", "die "+k+".tif"))
@@ -116,6 +170,7 @@ async function input(p) {
         await other.close();
         console.log("오래된 입력 저장 차단 · 변경된 Die와 내 초안 분리 통과");
     }
+    let own;
     if (!joint) {
         await p.locator(".in-correction summary").click();
         const item = after.images[0];
@@ -129,16 +184,28 @@ async function input(p) {
             const actual = data.images.find(im => im.ref === item.ref);
             assert.equal(actual.pixel.h_nm, height);
             assert.equal(actual.device.unverified, answer === "모름");
+            if (answer === "보정함") {
+                assert.equal(actual.correction.factor,1);
+                assert.equal(actual.correction.target,actual.correction.device_factor);
+                await p.locator(".in-fib > .in-angle-warning").filter({hasText:/장비 보정 상태가 다른 사진/}).waitFor();
+            }
             assert.equal(data.images[1].pixel.h_nm, after.images[1].pixel.h_nm);
         }
-    }
+        if (!gpu) own=await fibAngles(p,after);
+    } else assert(await p.locator(".in-fib").isHidden());
     await widths(p);
     const move = reply(p,"/api/stage","POST");
     await button(p,"다음").click();
     const roi = (await (await move).json()).view;
     await p.locator(".roi-card").first().waitFor();
     assert.equal(roi.stage, "roi");
-    for (const im of roi.images) assert.deepEqual([im.condition_name,im.die_id],expected.get(im.ref));
+    for (const im of roi.images) {
+        assert.deepEqual([im.condition_name,im.die_id],expected.get(im.ref));
+        const angle=joint?90:gpu?52:im.ref===own?30:60;
+        assert.equal(im.correction.view_angle_deg,angle);
+        assert(Math.abs(im.px_h_nm/im.px_w_nm-1/Math.sin(angle*Math.PI/180))<1e-12);
+    }
+    if (own) assert((await p.locator(".roi-card").allTextContents()).some(t=>t.includes("관찰각 30°")));
     return roi;
 }
 
@@ -226,6 +293,14 @@ async function analyze(p) {
     if (gpu) assert.equal(result.edge_sensitivity.checkpoints[key], "r3-ds384.pt");
     await p.locator(".res-counts").waitFor();
     const table = p.locator(".res-table:not(.ui-table--compact)");
+    const overview=p.locator(".res-comparisons");
+    for(const [key,label] of [["ecd","평균 ECD"],["area_weighted_ecd","면적 가중 ECD"],["intercept","평균 절편 길이"]]) {
+        await overview.getByRole("radio",{name:label,exact:true}).check();
+        const text=await overview.locator(".res-contrast > span").allTextContents();
+        const expected=result.conditions.flatMap(c=>c.parts.filter(pt=>pt.comparison)
+            .map(pt=>pt.comparison[key].text.replaceAll("-","−")+" nm"));
+        assert.deepEqual(text,expected);
+    }
     for (const c of result.conditions) {
         for (const part of c.parts) {
             const values = result.images.filter(im => im.condition_name===c.name)
@@ -233,12 +308,21 @@ async function analyze(p) {
             assert.equal(part.n, values.length);
             assert(Math.abs(part.intercept.value-values.reduce((a,b)=>a+b)/values.length) < 1e-9);
             assert.equal(part.is_reference,c.name === "공정 B");
+            const weighted=result.images.filter(im=>im.condition_name===c.name)
+                .map(im=>im.parts.find(pt=>pt.position===part.position).area_weighted_ecd?.value).filter(Number.isFinite);
+            assert.equal(part.area_weighted_ecd_n,weighted.length);
+            assert(Math.abs(part.area_weighted_ecd.value-weighted.reduce((a,b)=>a+b)/weighted.length)<1e-9);
+            assert((await table.innerText()).includes(part.area_weighted_ecd.text));
             if (part.comparison) {
                 const reference = result.conditions.find(other=>other.name==="공정 B").parts.find(pt=>pt.position===part.position);
                 const diff=part.comparison.intercept;
                 assert.equal(part.comparison.reference,"공정 B");
                 assert(Math.abs(diff.value-(part.intercept.value-reference.intercept.value))<1e-9);
                 assert((await p.locator(".res-comparisons").innerText()).includes(diff.text.replaceAll("-", "−")+" nm"));
+                const area=part.comparison.area_weighted_ecd;
+                assert(Math.abs(area.value-(part.area_weighted_ecd.value-reference.area_weighted_ecd.value))<1e-9);
+                const rows=await p.locator(".res-diff-table tbody tr").filter({hasText:"면적 가중 ECD"}).allTextContents();
+                assert(rows.some(t=>t.includes(area.text.replaceAll("-", "−")+" nm")));
             }
             assert((await table.innerText()).includes(part.intercept.text));
         }
@@ -256,9 +340,15 @@ async function inspectPhoto(p, result) {
         assert.equal(await row.getAttribute("aria-current"), "true");
         const title = await p.locator(".res-view-title").textContent();
         assert(title.includes(im.die_id) && title.includes(im.condition_name) && title.includes(im.file_name));
-        const details = await p.locator(".res-selected-metrics dd").allTextContents();
-        assert.deepEqual(details.slice(0,3*im.parts.length), im.parts.flatMap(part=>[
-            part.intercept.text,part.ecd.text,String(part.grain_count)]));
+        const details = await p.locator(".res-selected-metrics").evaluate(dl=>
+            Object.fromEntries([...dl.querySelectorAll("dt")].map(k=>[k.textContent,k.nextElementSibling.textContent])));
+        for (const part of im.parts) {
+            assert.equal(details[part.label+" 평균 절편 (nm)"],part.intercept.text);
+            assert.equal(details[part.label+" 평균 ECD (nm)"],part.ecd.text);
+            assert.equal(details[part.label+" 면적 가중 ECD (nm)"],part.area_weighted_ecd.text);
+            assert.equal(details[part.label+" ECD에 쓴 결정립 수"],String(part.grain_count));
+        }
+        if (!joint) assert(details["FIB 세로 보정"].includes("관찰각 "+im.correction.view_angle_deg+"°"));
     }
     await p.locator(".res-figures > [role=status]").waitFor({state:"hidden"});
     const panes=p.locator(".res-pair .ui-viewer");
@@ -316,6 +406,10 @@ async function verifyLabels(p, result) {
     assert.equal(saved.request().headers()["x-result-version"],String(result.result_version));
     const zip=await JSZip.loadAsync(bytes,{checkCRC32:true});
     const row=JSON.parse(await zip.file(/\/manifest-entry\.json$/)[0].async("string"));
+    const meta=JSON.parse(await zip.file(/\/sample\.json$/)[0].async("string"));
+    assert.deepEqual(meta.correction,im.correction);
+    assert.equal(meta.px_h_nm,im.correction.px_h_nm);
+    assert.equal(meta.px_w_nm,im.correction.px_w_nm);
     assert.equal(row.die, im.die_id);
     assert.equal(row.split,"train");
     await button(editor,"ZIP 파일을 확인했습니다").click();
@@ -388,9 +482,11 @@ async function verifyReport(p, result, version, directory) {
     for(const im of result.images) for (const part of im.parts) {
         const row=records.find(r=>r.img===im.ref&&r.pos===part.position);
         assert.equal(row.cond,im.condition_name);
-        for (const [key,metric] of [["combined","intercept"],["astm","astm"],["ecd","ecd"]]) {
+        for (const [key,metric] of [["combined","intercept"],["astm","astm"],["ecd","ecd"],["area_weighted_ecd","area_weighted_ecd"]]) {
             assert.equal(row.fields[key],part[metric].text);
         }
+        assert.equal(row.fields.angle,im.correction.view_angle_deg+"°");
+        assert(Math.abs(Number(row.fields.vertical_factor)-im.correction.factor)<0.001);
         assert.equal(row.fields.grains,String(part.grain_count));
         if (im.bond && part.position==="upper") {
             assert.equal(row.fields.bif,im.bond.bif.text+"%");
@@ -402,6 +498,8 @@ async function verifyReport(p, result, version, directory) {
         const row=records.find(r=>!r.img && r.case===c.case && r.cond===c.name && r.pos===part.position && r.fields.mean);
         assert.equal(row.fields.mean,part.intercept.text);
         assert.equal(row.fields.ecd,part.ecd.text);
+        assert.equal(row.fields.area_weighted_ecd,part.area_weighted_ecd.text);
+        assert((await p.locator(".rep-condition").allTextContents()).some(t=>t.includes("면적 가중 ECD "+part.area_weighted_ecd.text+" nm")));
     }
     fs.writeFileSync(path.join(directory,"result.json"),JSON.stringify({result,version,title}));
     fs.writeFileSync(path.join(directory,"report.xlsx"),xlsx);
@@ -411,7 +509,8 @@ async function verifyReport(p, result, version, directory) {
 
 async function crossTab(p, result, version) {
     const other=await p.context().newPage();
-    await other.goto(new URL("#/results",p.url()).href);
+    const [opened]=await Promise.all([reply(other,"/api/results"),other.goto(new URL("#/results",p.url()).href)]);
+    assert.equal((await opened.json()).result_version,version);
     await other.locator(".res-counts").waitFor();
     await button(other,/CASE 2.*Canny/).first().click();
     const editor=other.locator("dialog[open]");
@@ -520,16 +619,17 @@ async function run() {
 }
 
 async function verifyAnalysis(p,temp) {
-    await input(p);
+    const roi=await input(p);
     if (joint) await recovery(p);
     const r=await analyze(p);
+    for (const im of r.images) assert.deepEqual(im.correction,roi.images.find(item=>item.ref===im.ref).correction);
     await inspectPhoto(p,r);
     if (!gpu) await verifyLabels(p,r);
     const version=gpu?r.result_version:await verifyCount(p,r);
     await verifyReport(p,r,version,temp);
     if (mode==="case2") await crossTab(p,r,version);
     const measures=r.images.map(im=>[im.condition_name,im.die_id,im.parts.map(part=>[
-        part.position,part.intercept.value,part.astm.value,part.ecd.value,part.grain_count
+        part.position,part.intercept.value,part.astm.value,part.ecd.value,part.area_weighted_ecd.value,part.grain_count
     ])]);
     const hash=createHash("sha256").update(JSON.stringify(measures)).digest("hex");
     console.log(mode,"입력·ROI·결과 연결 통과",r.images.length,"장", hash);

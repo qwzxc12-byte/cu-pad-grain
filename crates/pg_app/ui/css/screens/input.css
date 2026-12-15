@@ -103,3 +103,22 @@
 
 
 .screen-input .in-lock:empty{display:none;}
+
+.in-fib { border-top:1px solid var(--line); padding-top:var(--space-3); min-width:0; }
+.in-fib h3 { margin:0; font-size:1rem; }
+.in-fib p, .in-angle-info { font-size:var(--fs-small); line-height:1.5; color:var(--ink-soft); overflow-wrap:anywhere; }
+.in-fib p { margin:5px 0; }
+.in-fib .in-angle-current { color:var(--ink); font-variant-numeric:tabular-nums; }
+.in-angles summary { cursor:pointer; padding:6px 0; color:#075aa6; font-weight:600; }
+.in-angles[open] { max-height:56vh; overflow:auto; padding-inline:4px; }
+.in-angle-row { display:flex; align-items:center; gap:5px 8px; flex-wrap:wrap; padding:6px 0; }
+.in-angle-row label { display:flex; flex-wrap:wrap; align-items:center; gap:4px; min-width:0; font-weight:600; }
+.in-angle-row .ui-input { width:6em; min-width:0; font-variant-numeric:tabular-nums; }
+.in-angle-info { font-variant-numeric:tabular-nums; }
+.in-angle-info.in-angle-alert, .in-fib .in-angle-warning { color:var(--warn-ink); }
+.in-angle-row .in-angle-label { overflow-wrap:anywhere; }
+.in-angles .in-angle-row { border-top:1px solid var(--line); }
+.in-angles .in-angle-label, .in-angle-actual { flex-basis:100%; }
+.in-angles .in-angle-row label { display:contents; }
+.in-angles .in-angle-label { font-size:var(--fs-small); }
+.in-angle-actual span { display:inline-block; max-width:100%; margin-right:0.7em; overflow-wrap:anywhere; }

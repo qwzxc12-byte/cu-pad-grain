@@ -159,6 +159,7 @@ fn part_json(p: &PartResult, px_w: f64, px_h: f64) -> Value {
         .put("h_length_nm", p.intercepts.horizontal.total_length_nm)
         .put("v_length_nm", p.intercepts.vertical.total_length_nm)
         .put("mean_ecd_nm", p.mean_ecd_nm.value)
+        .put("area_weighted_ecd_nm", p.area_weighted_ecd_nm.value)
         .put("grain_count", p.uncut_grain_count)
         .put(
             "grains",
@@ -462,6 +463,15 @@ fn image_json(
         .put("tilt_correction", tilt)
         .put("tilt_source", d.vertical.device.label())
         .put("tilt_basis", d.vertical.basis.as_str())
+        .put("view_angle_deg", d.vertical.view_angle_deg)
+        .put("view_angle_source", match e.case() {
+            Some(pg_input::Case::Case1) => "정면",
+            Some(pg_input::Case::Case2) if e.overrides.fib_angle_deg.is_some() => "사진별",
+            Some(pg_input::Case::Case2) => "공통",
+            None => "",
+        })
+        .put("vertical_target", d.vertical.view_angle_deg.map(|_| d.vertical.target))
+        .put("vertical_device", d.vertical.view_angle_deg.map(|_| d.vertical.device_factor))
         .put("pixel_base_nm", d.scale.base_nm)
         .put("pixel_recorded_w_nm", d.scale.recorded_w_nm)
         .put("pixel_recorded_h_nm", d.scale.recorded_h_nm)

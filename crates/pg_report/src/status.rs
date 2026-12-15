@@ -6,7 +6,7 @@ use crate::model::*;
 use crate::prepare::Prepared;
 
 /// pg_compare 문장의 묶음 이름을 화면과 같은 말로 바꾼다("CASE 1 단독 pad 묶음" → "CASE 1 접합 pad · 전체").
-/// 기준은 늘 묶음의 첫 조건이므로 "이 묶음에서 따로 고른"이라는 말도 뺀다.
+/// 선택한 기준은 비교 표에 따로 표시한다.
 pub(crate) fn screen_words(text: &str) -> String {
     let mut s = text.replace("이 묶음에서 따로 고른 ", "");
     for case in [Case::One, Case::Two] {
@@ -99,7 +99,7 @@ pub(crate) fn record_lines(p: &Prepared<'_>) -> Vec<Line> {
     let n = count(&|i| i.case == Some(Case::Two) && i.tilt_correction == TiltCorrection::Unknown);
     if n > 0 {
         note(format!(
-            "CASE 2 이미지 가운데 장비가 높이를 보정했는지 알 수 없는 이미지가 {n}장 있습니다. 보정되지 않은 것으로 보고 세로를 1/sin 52°배 했습니다('장비 보정 여부 미확인')."
+            "CASE 2 이미지 가운데 장비가 높이를 보정했는지 알 수 없는 이미지가 {n}장 있습니다. 장비 보정이 없다고 가정해 사진별 관찰각 θ에 따라 세로를 1/sin θ배 했습니다('장비 보정 여부 미확인')."
         ));
     }
     let n = count(&|i| i.tilt_correction == TiltCorrection::AppliedByUser);

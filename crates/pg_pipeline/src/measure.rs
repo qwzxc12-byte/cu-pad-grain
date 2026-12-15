@@ -134,6 +134,10 @@ pub struct PartResult {
     pub ecd_sum_nm: f64,
     /// 평균 ECD(nm).
     pub mean_ecd_nm: Metric,
+    /// 평균 ECD에 쓴 결정립의 면적 합(nm²).
+    pub uncut_area_nm2: f64,
+    /// 결정립 면적을 가중치로 쓴 평균 ECD(nm).
+    pub area_weighted_ecd_nm: Metric,
 }
 
 impl PartResult {
@@ -382,6 +386,8 @@ fn measure_part(
         uncut_grain_count: e.uncut_count,
         ecd_sum_nm: e.uncut_ecd_sum_nm,
         mean_ecd_nm: Metric::new(e.mean_ecd_nm, Missing::NoUncutGrains),
+        uncut_area_nm2: e.uncut_area_nm2,
+        area_weighted_ecd_nm: Metric::new(e.area_weighted_ecd_nm, Missing::NoUncutGrains),
         grains,
     })
 }

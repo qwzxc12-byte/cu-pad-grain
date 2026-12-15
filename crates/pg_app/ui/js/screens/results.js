@@ -10,6 +10,7 @@ import { resultFigures } from "./results/figures.js";
 import { openGrainEditor } from "./results/grain-editor.js";
 import { sensitivityControls } from "./shared/edge-sensitivity.js";
 import { imageNames } from "./shared/images.js";
+import { angleSummary } from "./shared/fib-angle.js";
 
 export const title = "3 결과";
 export const help = [
@@ -17,10 +18,12 @@ export const help = [
         title: "3 결과",
         items: [
             "평균 절편 길이: 시험선이 grain 경계와 만나는 사이의 평균 길이입니다(이미지마다 낸 값의 평균).",
-            "평균의 신뢰구간: 그 조건의 평균 절편 길이가 들어 있을 범위입니다. 이미지가 1장이면 없습니다.",
+            "절편 신뢰구간은 조건 평균의 불확도를 나타냅니다. 산출 가능한 Die가 1개이면 구간은 없습니다.",
+            "조건 차이 요약에서 평균 절편 길이, 평균 ECD, 면적 가중 ECD를 선택할 수 있습니다. 아래 상세 결과와 저장 파일에는 세 지표가 모두 들어갑니다.",
             "조건 차이는 비교할 값에서 기준값을 뺀 값입니다. 기준 조건은 ROI 확인에서 선택합니다. 같은 CASE와 부위끼리 비교하며, 차이의 95% 구간이 0을 포함하면 방향을 확정하기 어렵습니다.",
             "ASTM 번호: ASTM E112 grain size 번호 G입니다. 클수록 grain이 작습니다.",
-            "평균 ECD: grain 넓이와 같은 넓이의 원 지름 평균입니다.",
+            "평균 ECD는 결정립과 같은 면적을 가진 원의 지름을 결정립마다 구해 개수로 평균합니다.",
+            "면적 가중 ECD는 각 결정립의 지름에 해당 면적 비중을 곱해 더합니다. 두 평균 모두 잘린 결정립은 제외합니다. 조건별 값은 사진별 결과를 한 장씩 같은 비중으로 평균합니다.",
             "한 조건에 CASE 1과 CASE 2가 섞여 있으면 줄을 나눠 따로 셉니다.",
             "접합선 칸은 자동 / 미확인 후보 / 자동 후보 확인 / 직접 위치 수정 장수이고, 미확인 이미지가 있으면 이름을 함께 보입니다.",
             "BIF·GPD·void 수·IVL은 joint void + 결정 size 분석에서만 나옵니다. 접합선이 없는 이미지는 결정 size(전체)만 나옵니다.",
@@ -114,17 +117,35 @@ async function load() {
 
 // 좁은 화면에서도 조건·차이·구간을 한 번에 읽을 수 있게 한다.
 function comparisonSummary(conds) {
-    const rows=[];
-    for(const c of conds) for(const part of c.parts||[]){
-        const x=part.comparison;
-        if(!x?.intercept)continue;
-        const d=x.intercept;
-        rows.push(h("div",{class:"res-contrast"},
-            h("strong",{text:[x.condition+" − "+x.reference, c.case_label, part.label].filter(Boolean).join(" · ")}),
-            h("span",{text:minus(d.text)+" nm"}),
-            h("small",{text:d.ci?x.conf+" 구간 "+minus(d.ci)+" nm · "+(d.contains_zero?"0 포함":"0 미포함"):"신뢰구간을 계산할 독립 표본이 부족합니다."})));
+    const options = [
+        {value:"intercept", label:"평균 절편 길이"},
+        {value:"ecd", label:"평균 ECD"},
+        {value:"area_weighted_ecd", label:"면적 가중 ECD"}
+    ];
+    const entries = conds.flatMap(c => (c.parts || []).filter(p => p.comparison).map(p => ({
+        x:p.comparison, label:[c.case_label,p.label].filter(Boolean).join(" · ")
+    })));
+    const box = h("div", {class:"res-comparisons"});
+    if (!entries.length) return box;
+    const rows = h("div", {"aria-live":"polite"});
+    function show(key) {
+        S.diffMetric = key;
+        rows.replaceChildren(...entries.map(({x,label}) => {
+            const d = x[key];
+            const note = !d ? "두 조건에서 이 지표를 모두 산출할 수 없습니다."
+                : !d.ci ? "신뢰구간을 계산할 독립 표본이 부족합니다."
+                : x.conf+" 구간 "+minus(d.ci)+" nm · "+(d.contains_zero?"0 포함":"0 미포함");
+            return h("div", {class:"res-contrast"},
+                h("strong", {text:x.condition+" − "+x.reference+" · "+label}),
+                h("span", {text:d ? minus(d.text)+" nm" : "미산출"}), h("small", {text:note}));
+        }));
     }
-    return h("div",{class:"res-comparisons"},rows.length?S.ctx.ui.section({title:"평균 절편 길이 차이",lead:"구간에 0이 포함되면 차이의 방향을 확정하기 어렵습니다."},rows):null);
+    show(S.diffMetric || "intercept");
+    const method = S.ctx.ui.radioGroup({label:"비교 지표", segmented:true,
+        options, value:S.diffMetric, onChange:show});
+    box.append(S.ctx.ui.section({title:"조건 차이", actions:[method.el],
+        lead:"구간에 0이 포함되면 차이의 방향을 확정하기 어렵습니다."}, rows));
+    return box;
 }
 
 function paintWaiting(v, r) {
@@ -283,7 +304,9 @@ function diffBlock(c) {
             if (p.no_comparison) notes.push(at + p.no_comparison);
             continue;
         }
-        rowsFor(x).push(diffRow(at + "평균 절편 길이", x, x.intercept, x.n, x.n_ref), diffRow(at + "평균 ECD", x, x.ecd, x.ecd_n, x.ecd_n_ref));
+        rowsFor(x).push(diffRow(at + "평균 절편 길이", x, x.intercept, x.n, x.n_ref),
+            diffRow(at + "평균 ECD", x, x.ecd, x.ecd_n, x.ecd_n_ref),
+            diffRow(at + "면적 가중 ECD", x, x.area_weighted_ecd, x.area_weighted_ecd_n, x.area_weighted_ecd_n_ref));
         for (const t of x.notes || []) notes.push(at + t);
     }
     const b = c.bond;
@@ -334,10 +357,20 @@ function td(text, num, extra) {
     return el;
 }
 
+function ecdCell(p, key) {
+    const n = p?.[key + "_n"];
+    const ci = p?.[key + "_ci"];
+    return cell(val(p?.[key]), [
+        {text:Number.isInteger(n) ? "산출 " + n + " Die" : ""},
+        {text:ci ? "95% 구간 " + ci : ""}
+    ]);
+}
+
 function conditionTable(conds, anyJoint, showKind) {
     const showPart = anyJoint;
     const head = h("tr", {}, th("조건"), showKind ? th("시편 · 분석") : null, th("대상 장수", true), showPart ? th("위치") : null, th("절편 산출 Die 수", true),
-        th("평균 절편 길이 (nm)", true), th("평균의 신뢰구간 (nm)", true), th("ASTM 번호", true), th("평균 ECD (nm)", true),
+        th("평균 절편 길이 (nm)", true), th("절편 신뢰구간 (nm)", true), th("ASTM 번호", true),
+        th("평균 ECD (nm)", true), th("면적 가중 ECD (nm)", true),
         anyJoint ? [th("BIF (%)", true), th("GPD", true), th("계면 void", true), th("주변 pore", true), th("IVL (%)", true), th("접합선", true)] : null);
     const body = h("tbody");
     for (const c of conds) {
@@ -356,7 +389,8 @@ function conditionTable(conds, anyJoint, showKind) {
             }
             if (showPart) tr.appendChild(td(p ? p.label+(S.multi && p.is_reference && !allReference ? " · 기준" : "") : ""));
             tr.appendChild(td(partN(p), true));
-            tr.append(cell(p ? val(p.intercept) : "", [], "res-main"), td(p ? p.intercept_ci : "", true), td(p ? val(p.astm) : "", true), td(p ? val(p.ecd) : "", true));
+            tr.append(cell(p ? val(p.intercept) : "", [], "res-main"), td(p ? p.intercept_ci : "", true), td(p ? val(p.astm) : "", true),
+                ecdCell(p, "ecd"), ecdCell(p, "area_weighted_ecd"));
             if (anyJoint && i === 0) {
                 const b = c.bond;
                 tr.append(
@@ -377,6 +411,7 @@ function conditionTable(conds, anyJoint, showKind) {
 
 function imageTable(imgs, anyJoint) {
     const head = h("tr", {}, th("이미지"), anyJoint ? th("위치") : null, th("평균 절편 길이 (nm)", true), th("ASTM 번호", true), th("평균 ECD (nm)", true),
+        th("면적 가중 ECD (nm)", true),
         anyJoint ? [th("BIF (%)", true), th("GPD", true), th("계면 void", true), th("주변 pore", true), th("IVL (%)", true), th("접합선")] : null);
     const body = h("tbody");
     S.rowsByRef = new Map();
@@ -393,13 +428,15 @@ function imageTable(imgs, anyJoint) {
                 tr.appendChild(h("th", { scope: "row", rowspan: span, class: "res-img" },
                     h("span", { class: "res-img-name", text: S.names.get(im.ref) + (im.die_id ? " · Die "+im.die_id : "") }),
                     h("span", { class: "res-img-cond", text: im.condition_name + (S.caseMixed ? " · " + (im.case_label || "CASE 미정") : "") }),
+                    angleSummary(im) ? h("span", { class: "res-img-cond", text:angleSummary(im) }) : null,
                     note ? h("span", { class: ["res-img-note", !done && "is-out"], text: note }) : null));
             }
             if (!done) {
-                if (i === 0) tr.appendChild(h("td", { colspan: String((anyJoint ? 10 : 3)), class: "res-out", text: outText(im) }));
+                if (i === 0) tr.appendChild(h("td", { colspan: String(head.children.length - 1), class: "res-out", text: outText(im) }));
             } else {
                 if (anyJoint) tr.appendChild(td(p ? p.label : ""));
-                tr.append(td(p ? val(p.intercept) : "", true, "res-main"), td(p ? val(p.astm) : "", true), td(p ? val(p.ecd) : "", true));
+                tr.append(td(p ? val(p.intercept) : "", true, "res-main"), td(p ? val(p.astm) : "", true),
+                    td(val(p?.ecd), true), td(val(p?.area_weighted_ecd), true));
                 if (anyJoint && i === 0) {
                     const b = im.bond;
                     tr.append(
@@ -479,8 +516,11 @@ function select(ref) {
     for (const p of result.parts) {
         metric(p.label + " 평균 절편 (nm)", val(p.intercept));
         metric(p.label + " 평균 ECD (nm)", val(p.ecd));
+        metric(p.label + " 면적 가중 ECD (nm)", val(p.area_weighted_ecd));
         metric(p.label + " ECD에 쓴 결정립 수", countText(p.grain_count));
+        if (p.uncut_area_nm2 > 0) metric(p.label + " ECD에 쓴 면적 (nm²)", Number(p.uncut_area_nm2.toPrecision(6)).toLocaleString("ko-KR", {maximumSignificantDigits:6}));
     }
+    if (angleSummary(result)) metric("FIB 세로 보정", angleSummary(result));
     if (result.bond) {
         const b = result.bond;
         const provisional = b.provisional || (result.line && result.line.pending) ? " · 잠정" : "";

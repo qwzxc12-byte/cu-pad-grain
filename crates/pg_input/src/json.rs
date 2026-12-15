@@ -204,6 +204,7 @@ impl Rules {
             })
             .collect();
         Obj::new()
+            .put("fib_angle_deg", self.fib_angle_deg)
             .put("tilt_tolerance_deg", self.tilt_tolerance_deg)
             .put(
                 "scan_rotation_tolerance_deg",
@@ -238,6 +239,7 @@ impl Rules {
                 .collect::<Result<Vec<_>, InputError>>()?,
         };
         Ok(Rules {
+            fib_angle_deg: num("fib_angle_deg", d.fib_angle_deg)?,
             tilt_tolerance_deg: num("tilt_tolerance_deg", d.tilt_tolerance_deg)?,
             scan_rotation_tolerance_deg: num(
                 "scan_rotation_tolerance_deg",
@@ -262,6 +264,7 @@ impl Overrides {
     pub fn to_json(&self) -> Value {
         Obj::new()
             .put("case", self.case.map(Case::id))
+            .put("fib_angle_deg", self.fib_angle_deg)
             .put(
                 "device_corrected",
                 self.device_corrected.map(DeviceAnswer::id),
@@ -274,6 +277,7 @@ impl Overrides {
     pub fn from_json(v: &Value) -> Result<Overrides, InputError> {
         let v = obj(v, "overrides")?;
         Ok(Overrides {
+            fib_angle_deg: opt_f64(v, "fib_angle_deg")?,
             case: opt_enum(v, "case", Case::from_id)?,
             device_corrected: opt_enum(v, "device_corrected", DeviceAnswer::from_id)?,
             pixel_size_nm: opt_f64(v, "pixel_size_nm")?,
@@ -306,6 +310,7 @@ impl Decision {
             .build();
         let t = &self.vertical;
         let vertical = Obj::new()
+            .put("view_angle_deg", t.view_angle_deg)
             .put("target", t.target)
             .put("device_factor", t.device_factor)
             .put("factor", t.factor)
@@ -391,6 +396,9 @@ impl Decision {
         };
         let t = obj(req(v, "vertical")?, "vertical")?;
         let vertical = VerticalCorrection {
+            view_angle_deg: opt_f64(t, "view_angle_deg")?.or_else(|| case.case.map(|kind| {
+                if kind == Case::Case1 { 90.0 } else { crate::CASE2_VIEW_DEG }
+            })),
             target: f64_of(t, "target")?,
             device_factor: f64_of(t, "device_factor")?,
             factor: f64_of(t, "factor")?,

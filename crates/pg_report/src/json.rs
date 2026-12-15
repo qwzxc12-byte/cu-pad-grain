@@ -14,7 +14,8 @@
 //!     "id", "file_name", "folder", "condition", "case": "case1" | "case2" | null, "case_source": "auto" | "user",
 //!     "analysis": "grain" | "joint" (없으면 pad_kind에 따라: pair면 joint),
 //!     "tilt_correction": {"kind": "not_applied" | "applied" | "unknown", "angle_deg": 0},
-//!     "vertical_scale", "pixel_w_nm", "pixel_h_nm", "pixel_source": {"kind": "metadata" | "user", "note": ""},
+//!     "view_angle_deg", "view_angle_source", "vertical_target", "vertical_device", "vertical_scale",
+//!     "pixel_w_nm", "pixel_h_nm", "pixel_source": {"kind": "metadata" | "user", "note": ""},
 //!     (metadata의 note는 장비 정보 원문과 단위 해석 '잠정'. 분석하지 않은 이미지는 pixel 값이 0이면 '-'로 적는다)
 //!     "capture": {"acquired_at", "instrument", "beam", "voltage_v", "current_a", "stage_tilt_deg", "stage_tilt_raw",
 //!                 "scan_rotation_deg"},
@@ -27,7 +28,7 @@
 //!     "bond_line": "auto" | "confirmed" | "manual" | "candidate"(후보만 있고 확인 안 함) | null, "bond_line_auto": [[x, y], [x, y]] | null, "bond_line_used": ...,
 //!     "exclusion": null | {"kind": "user" | "unsupported", "reason_code", "reason", "note", "at"},
 //!     "parts": [{"position": "single" | "upper" | "lower", "combined_nm", "horizontal_nm", "vertical_nm",
-//!                "h_intercepts", "v_intercepts", "h_length_nm", "v_length_nm", "mean_ecd_nm", "grain_count",
+//!                "h_intercepts", "v_intercepts", "h_length_nm", "v_length_nm", "mean_ecd_nm", "area_weighted_ecd_nm", "grain_count",
 //!                "grains": {"label": [...], "area_nm2": [...], "ecd_nm": [...], "cut": [...]},
 //!                "intercepts": {"direction": ["h" | "v", ...], "line": [...], "length_nm": [...], "weight": [...]}}],
 //!     "bond": null | {"bridge_length_nm", "overlap_length_nm", "depth_sum_nm", "depth_count", "upper_ecd_sum_nm",
@@ -380,6 +381,7 @@ fn part_from(v: &Value, path: &str) -> R<PartRecord> {
         h_length_nm: f(v, "h_length_nm", path, 0.0)?,
         v_length_nm: f(v, "v_length_nm", path, 0.0)?,
         mean_ecd_nm: of(v, "mean_ecd_nm", path)?,
+        area_weighted_ecd_nm: of(v, "area_weighted_ecd_nm", path)?,
         grain_count: u(v, "grain_count", path)?,
         grains: grains_from(field(v, "grains"), &sub(path, "grains"))?,
         intercepts: intercepts_from(field(v, "intercepts"), &sub(path, "intercepts"))?,
@@ -520,6 +522,10 @@ fn image_from(v: &Value, path: &str) -> R<ImageRecord> {
     }
     im.tilt_source = s(v, "tilt_source", path)?;
     im.tilt_basis = s(v, "tilt_basis", path)?;
+    im.view_angle_deg = of(v, "view_angle_deg", path)?;
+    im.view_angle_source = s(v, "view_angle_source", path)?;
+    im.vertical_target = of(v, "vertical_target", path)?;
+    im.vertical_device = of(v, "vertical_device", path)?;
     im.pixel_base_nm = of(v, "pixel_base_nm", path)?;
     im.pixel_recorded_w_nm = of(v, "pixel_recorded_w_nm", path)?;
     im.pixel_recorded_h_nm = of(v, "pixel_recorded_h_nm", path)?;
@@ -943,6 +949,10 @@ fn image_json(im: &ImageRecord) -> Value {
         .put("tilt_correction", tilt)
         .put("tilt_source", im.tilt_source.as_str())
         .put("tilt_basis", im.tilt_basis.as_str())
+        .put("view_angle_deg", im.view_angle_deg)
+        .put("view_angle_source", im.view_angle_source.as_str())
+        .put("vertical_target", im.vertical_target)
+        .put("vertical_device", im.vertical_device)
         .put("pixel_base_nm", im.pixel_base_nm)
         .put("pixel_recorded_w_nm", im.pixel_recorded_w_nm)
         .put("pixel_recorded_h_nm", im.pixel_recorded_h_nm)
@@ -1096,6 +1106,7 @@ fn part_json(p: &PartRecord) -> Value {
         .put("h_length_nm", p.h_length_nm)
         .put("v_length_nm", p.v_length_nm)
         .put("mean_ecd_nm", p.mean_ecd_nm)
+        .put("area_weighted_ecd_nm", p.area_weighted_ecd_nm)
         .put("grain_count", p.grain_count)
         .put(
             "grains",

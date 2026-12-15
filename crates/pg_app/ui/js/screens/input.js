@@ -8,6 +8,7 @@ import { h, clear } from "../lib/dom.js";
 import { errorText } from "../lib/api.js";
 import { DEFAULT_R3, checkpointLabel } from "./shared/edge-sensitivity.js";
 import { createImageCache, imageNames, loadImage } from "./shared/images.js";
+import { fibAngles } from "./shared/fib-angle.js";
 
 export const title = "1 입력";
 export const help = [
@@ -19,7 +20,8 @@ export const help = [
             "시편을 고릅니다. 장비 정보로 알아낸 시편이 미리 골라져 있습니다.",
             "CASE 1은 분석도 고릅니다: 결정 size만, 또는 joint void와 결정 size를 함께 잽니다.",
             "장비 정보가 없는 이미지가 있으면 픽셀 크기(nm/px)를 한 번 넣습니다. 이미지마다 다르면 아래 줄에 따로 넣습니다.",
-            "CASE 2 사진의 장비 높이 보정 기록이 없으면 보정 여부를 지정할 수 있습니다. 직접 CASE 2를 고른 경우에는 답이 필요합니다. 모르면 [모름]을 고르세요.",
+            "CASE 2는 FIB 관찰각을 공통 또는 사진별로 입력합니다. 단면과 빔 사이의 각도로, 정면은 90°입니다. 기본값은 52°입니다. 사진별 지정은 공통값을 바꿔도 유지됩니다.",
+            "장비 높이 보정 기록이 없으면 장비 보정 여부를 고르세요. [보정함]은 추가 배율이 1입니다. [모름]은 보정이 없다고 가정합니다.",
             "[다음]을 누르면 프로그램이 분석 영역(ROI)을 찾습니다."
         ]
     }
@@ -27,7 +29,7 @@ export const help = [
 
 const CASES = [
     { value: "case1", label: "CASE 1 접합 pad", desc: "정면에서 찍은 이미지" },
-    { value: "case2", label: "CASE 2 FIB 구조물", desc: "52° 비스듬히 찍은 이미지" }
+    { value: "case2", label: "CASE 2 FIB 구조물", desc: "단면 관찰각에 맞춰 세로 보정" }
 ];
 const ANALYSES = [
     { value: "grain", label: "결정 size", desc: "grain 크기만 잽니다" },
@@ -96,7 +98,8 @@ function build() {
     S.imagesSec.classList.add("in-images");
     S.choiceBox = h("div", { class: "in-choice" });
     S.scaleBox = h("div", { class: "in-scale" });
-    S.choiceSec = ui.section({ title: "시편과 분석" }, S.choiceBox, S.scaleBox);
+    S.angles = fibAngles(ui, post);
+    S.choiceSec = ui.section({ title: "시편과 분석" }, S.choiceBox, S.angles.el, S.scaleBox);
     S.choiceSec.classList.add("in-setup");
     S.nextBtn = ui.button("다음", () => goNext(), { kind: "primary", size: "big", icon: "arrowRight" });
     S.reasons = h("ul", { class: "in-reasons" });
@@ -142,6 +145,7 @@ function paint(v) {
     paintTools(images);
     S.inventory.hidden = !collect || !images.length;
     if (collect) paintFiles(images);
+    if (collect) S.angles.paint(v, images);
     if (collect && images.length) {
         paintChoice(v, conds);
         paintScale(images);
@@ -658,6 +662,7 @@ async function goNext() {
             if (S!==state) return;
             if (state.writes===pending) break;
         } while(true);
+        if (!await state.angles.flush() || S!==state) return;
         const v=ctx.store.get()||{};
         for(const row of state.rows.values()){
             if(!row.dirty) continue;

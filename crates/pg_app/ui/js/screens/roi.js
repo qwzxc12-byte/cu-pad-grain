@@ -10,6 +10,7 @@ import { icon } from "../lib/icons.js";
 import { errorText } from "../lib/api.js";
 import { createImageCache, imageNames, loadImage } from "./shared/images.js";
 import { openRoiTune } from "./shared/roi-tune.js";
+import { angleSummary } from "./shared/fib-angle.js";
 import { analysisPlan, boundaryIssue, saveBoundaryPlan } from "./shared/edge-sensitivity.js";
 
 export const title = "2 ROI 확인";
@@ -243,7 +244,7 @@ function legendLine(joint) {
 // ── 작은 그림 목록 ──
 function paintGrid(v, interactive) {
     const list = images(v);
-    const sig = JSON.stringify([interactive, list.map((im) => [im.ref, im.condition_name, im.die_id, im.px_w_nm, im.px_h_nm, im.scale_manual, im.needs_check, im.excluded && im.excluded.reason, im.shape, (im.flags || []).map((f) => [f.code, f.resolved])])]);
+    const sig = JSON.stringify([interactive, list.map((im) => [im.ref, im.condition_name, im.die_id, im.px_w_nm, im.px_h_nm, im.correction, im.scale_manual, im.needs_check, im.excluded && im.excluded.reason, im.shape, (im.flags || []).map((f) => [f.code, f.resolved])])]);
     if (sig === S.gridSig) return;
     S.gridSig = sig;
     S.names = imageNames(list);
@@ -291,6 +292,7 @@ function card(im, interactive) {
         h("p", { class: "roi-card-name", text: S.names.get(im.ref), title: im.path||im.file_name }),
         h("p", { class: "roi-card-cond", text: im.condition_name + (im.die_id ? " · Die "+im.die_id : "") }),
         im.px_w_nm&&im.px_h_nm ? h("p",{class:"roi-scale",text:Number(im.px_w_nm.toPrecision(5))+" × "+Number(im.px_h_nm.toPrecision(5))+" nm/px"+(im.scale_manual?" · 수동 입력":"")}) : null,
+        angleSummary(im) ? h("p",{class:"roi-scale",text:angleSummary(im)}) : null,
         status);
     const cls = ["roi-card", im.needs_check && !im.excluded && "is-check", im.excluded && "is-excluded"];
     if (!interactive) return h("div", { class: cls }, fig, caption);

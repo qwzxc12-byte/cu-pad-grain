@@ -145,6 +145,7 @@ fn decision_json_roundtrips() {
     let image = load(&bytes, "k.tif", &LoadOptions::default()).unwrap();
     let o = Overrides {
         case: Some(Case::Case2),
+        fib_angle_deg: Some(47.5),
         device_corrected: Some(DeviceAnswer::Unknown),
         pixel_size_nm: Some(4.0),
     };
@@ -164,6 +165,7 @@ fn decision_json_roundtrips() {
 #[test]
 fn rules_and_overrides_json_roundtrip_and_defaults() {
     let rules = Rules {
+        fib_angle_deg: 47.5,
         tilt_tolerance_deg: 1.5,
         scan_rotation_tolerance_deg: 3.0,
         pixel_size_ratio: 0.07,
@@ -200,6 +202,7 @@ fn rules_and_overrides_json_roundtrip_and_defaults() {
 
     let o = Overrides {
         case: Some(Case::Case1),
+        fib_angle_deg: None,
         device_corrected: Some(DeviceAnswer::No),
         pixel_size_nm: Some(3.3),
     };

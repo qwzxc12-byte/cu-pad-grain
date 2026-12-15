@@ -22,7 +22,7 @@ pub const MAX_COUNT: u64 = 1 << 40;
 pub enum Case {
     /// CASE 1: 정면(90°) 관찰. 이온빔, 스테이지 기울기 52°. 길이를 그대로 쓴다.
     One,
-    /// CASE 2: 52° 비스듬히 관찰. 이온빔, 스테이지 기울기 0°. 세로만 1/sin 52°배 한다.
+    /// CASE 2. 이온빔, 스테이지 기울기 0°. 단면 관찰각(기본 52°)에 맞게 세로를 보정한다.
     Two,
 }
 
@@ -194,6 +194,8 @@ pub struct DieResult {
     pub intercepts: Intercepts,
     /// 이 pad의 평균 ECD(nm, 잘리지 않은 grain만). 미산출이면 `None`.
     pub mean_ecd_nm: Option<f64>,
+    /// 이 사진·부위의 면적 가중 평균 ECD(nm). 사진 간 가중치는 동일하다.
+    pub area_weighted_ecd_nm: Option<f64>,
     /// 평균 ECD에 들어간 grain 수.
     pub grain_count: u64,
     /// 절편 수(가로·세로 시험선의 가중 절편 수 합. ½ 절편이 있어 실수다).
@@ -222,6 +224,7 @@ impl DieResult {
             position,
             intercepts: Intercepts::default(),
             mean_ecd_nm: None,
+            area_weighted_ecd_nm: None,
             grain_count: 0,
             intercept_count: 0.0,
             pixel_size_nm,
@@ -462,6 +465,7 @@ pub(crate) fn validate_dies(dies: &[DieResult]) -> Result<(), CompareError> {
         )?;
         check_opt_positive(&item, "intercepts.vertical_nm", d.intercepts.vertical_nm)?;
         check_opt_positive(&item, "mean_ecd_nm", d.mean_ecd_nm)?;
+        check_opt_positive(&item, "area_weighted_ecd_nm", d.area_weighted_ecd_nm)?;
         check_count(&item, "grain_count", d.grain_count)?;
         check_non_negative(&item, "intercept_count", d.intercept_count)?;
         if d.intercept_count > MAX_COUNT as f64 {

@@ -178,6 +178,7 @@ fn overview_sheet(p: &Prepared<'_>, wb: &mut Workbook) -> Result<(), ReportError
         (hi.as_str(), 12.0),
         ("ASTM 번호", 9.0),
         ("평균 ECD (nm)", 11.0),
+        ("면적 가중 ECD (nm)", 15.0),
         ("BIF", 9.0),
         ("GPD", 9.0),
         ("계면 void 수", 8.0),
@@ -206,6 +207,7 @@ fn overview_sheet(p: &Prepared<'_>, wb: &mut Workbook) -> Result<(), ReportError
                 .and_then(|g| g.conditions.iter().find(|c| c.condition == cv.condition));
             let comb = c.and_then(|c| num::stat_set(&c.combined, Unit::Nm));
             let ecd = c.and_then(|c| num::stat_set(&c.ecd, Unit::Nm));
+            let weighted = c.and_then(|c| num::stat_set(&c.area_weighted_ecd, Unit::Nm));
             let mut sentences: Vec<String> = c
                 .map(|c| {
                     c.sentences
@@ -234,6 +236,7 @@ fn overview_sheet(p: &Prepared<'_>, wb: &mut Workbook) -> Result<(), ReportError
                 set_cell(&comb, 2, ""),
                 astm_cell(c.and_then(|c| c.combined.mean)),
                 set_cell(&ecd, 0, "미산출"),
+                set_cell(&weighted, 0, "미산출"),
                 match bond {
                     Some(b) => match b.bif.estimate {
                         Some(v) => nf(v, NumFmt::Percent(1)),
@@ -304,6 +307,10 @@ fn condition_sheet(p: &Prepared<'_>, wb: &mut Workbook) -> Result<(), ReportErro
         ("평균 ECD (nm)".into(), 11.0),
         ("ECD 하한 (nm)".into(), 11.0),
         ("ECD 상한 (nm)".into(), 11.0),
+        ("면적 가중 ECD (nm)".into(), 15.0),
+        ("면적 가중 ECD 하한 (nm)".into(), 14.0),
+        ("면적 가중 ECD 상한 (nm)".into(), 14.0),
+        ("면적 가중 ECD 산출 Die 수".into(), 14.0),
         ("grain 수 합".into(), 10.0),
         ("절편 수 합".into(), 10.0),
         ("손으로 고친 이미지 수".into(), 10.0),
@@ -323,6 +330,9 @@ fn condition_sheet(p: &Prepared<'_>, wb: &mut Workbook) -> Result<(), ReportErro
         ("평균 ECD 차이 (nm)".into(), 11.0),
         ("ECD 차이 하한 (nm)".into(), 11.0),
         ("ECD 차이 상한 (nm)".into(), 11.0),
+        ("면적 가중 ECD 차이 (nm)".into(), 15.0),
+        ("면적 가중 ECD 차이 하한 (nm)".into(), 15.0),
+        ("면적 가중 ECD 차이 상한 (nm)".into(), 15.0),
         ("결과 설명".into(), 80.0),
     ];
     let refs: Vec<(&str, f64)> = cols.iter().map(|(a, b)| (a.as_str(), *b)).collect();
@@ -341,11 +351,13 @@ fn condition_sheet(p: &Prepared<'_>, wb: &mut Workbook) -> Result<(), ReportErro
             let vs = num::stat_set(&c.vertical, Unit::Nm);
             let asp = num::stat_set(&c.aspect, Unit::Ratio);
             let ecd = num::stat_set(&c.ecd, Unit::Nm);
+            let weighted = num::stat_set(&c.area_weighted_ecd, Unit::Nm);
             let cmp = g.comparisons.iter().find(|x| x.condition == c.condition);
             let d = cmp.and_then(|x| num::diff_set(&x.combined, Unit::Nm));
             let dh = cmp.and_then(|x| num::diff_set(&x.horizontal, Unit::Nm));
             let dv = cmp.and_then(|x| num::diff_set(&x.vertical, Unit::Nm));
             let de = cmp.and_then(|x| num::diff_set(&x.ecd, Unit::Nm));
+            let dw = cmp.and_then(|x| num::diff_set(&x.area_weighted_ecd, Unit::Nm));
             let ci_missing = if c.combined.status == StatStatus::SingleImage {
                 "산출 불가"
             } else {
@@ -392,6 +404,10 @@ fn condition_sheet(p: &Prepared<'_>, wb: &mut Workbook) -> Result<(), ReportErro
                 set_cell(&ecd, 0, "미산출"),
                 set_cell(&ecd, 1, ""),
                 set_cell(&ecd, 2, ""),
+                set_cell(&weighted, 0, "미산출"),
+                set_cell(&weighted, 1, ""),
+                set_cell(&weighted, 2, ""),
+                int(c.area_weighted_ecd.n as u64),
                 int(c.grain_count),
                 n(c.intercept_count),
                 int(c.n_manual_edit as u64),
@@ -417,6 +433,9 @@ fn condition_sheet(p: &Prepared<'_>, wb: &mut Workbook) -> Result<(), ReportErro
                 set_cell(&de, 0, ""),
                 set_cell(&de, 1, ""),
                 set_cell(&de, 2, ""),
+                set_cell(&dw, 0, ""),
+                set_cell(&dw, 1, ""),
+                set_cell(&dw, 2, ""),
                 t(&sentences.join(" ")).wrap(),
             ];
             sh.append_row(row);
@@ -604,6 +623,7 @@ fn image_sheet(p: &Prepared<'_>, wb: &mut Workbook) -> Result<(), ReportError> {
         ("평균 절편 합친 값 (nm)", 12.0),
         ("ASTM 번호", 9.0),
         ("평균 ECD (nm)", 11.0),
+        ("면적 가중 ECD (nm)", 15.0),
         ("grain 수", 8.0),
         ("BIF", 9.0),
         ("GPD", 9.0),
@@ -639,7 +659,11 @@ fn image_sheet(p: &Prepared<'_>, wb: &mut Workbook) -> Result<(), ReportError> {
         ("장비 보정", 14.0),
         ("장비 보정 출처", 18.0),
         ("세로 보정 근거", 30.0),
-        ("세로 보정 배율", 9.0),
+        ("관찰각 (°)", 10.0),
+        ("관찰각 출처", 10.0),
+        ("목표 세로 배율", 12.0),
+        ("장비 세로 배율", 12.0),
+        ("세로 보정 배율", 12.0),
         ("장비 정보 픽셀 가로 (nm/px)", 10.0),
         ("장비 정보 픽셀 세로 (nm/px)", 10.0),
         ("세로 보정 전 픽셀 (nm/px)", 10.0),
@@ -704,6 +728,10 @@ fn image_sheet(p: &Prepared<'_>, wb: &mut Workbook) -> Result<(), ReportError> {
                 },
                 t(&im.tilt_source),
                 t(&im.tilt_basis),
+                opt_f(im.view_angle_deg, 1.0),
+                t(&im.view_angle_source),
+                opt_f(im.vertical_target, 1.0),
+                opt_f(im.vertical_device, 1.0),
                 n(im.vertical_scale),
                 opt_f(im.pixel_recorded_w_nm, 1.0),
                 opt_f(im.pixel_recorded_h_nm, 1.0),
@@ -775,7 +803,7 @@ fn image_sheet(p: &Prepared<'_>, wb: &mut Workbook) -> Result<(), ReportError> {
         };
         if im.parts.is_empty() {
             let mut row = head("-");
-            row.extend((0..4).map(|_| Cell::empty()));
+            row.extend((0..5).map(|_| Cell::empty()));
             row.extend(bond_cells());
             row.extend((0..7).map(|_| Cell::empty()));
             sh.append_row(tail(row));
@@ -791,6 +819,7 @@ fn image_sheet(p: &Prepared<'_>, wb: &mut Workbook) -> Result<(), ReportError> {
                 one(Unit::Nm, part.combined_nm),
                 astm_cell(part.combined_nm),
                 one(Unit::Nm, part.mean_ecd_nm),
+                one(Unit::Nm, part.area_weighted_ecd_nm),
                 int(part.grain_count),
             ]);
             row.extend(bond_cells());
@@ -883,6 +912,8 @@ fn grain_sheet(
         ("grain 번호", 9.0),
         ("넓이 (nm²)", 12.0),
         ("ECD (nm)", 10.0),
+        ("면적 비중", 12.0),
+        ("가중 기여분 (nm)", 13.0),
         ("잘림 (분포·평균에서 뺌)", 10.0),
         ("비교에서 뺌", 8.0),
     ];
@@ -896,11 +927,13 @@ fn grain_sheet(
         .sum();
     'outer: for im in &p.analyzed {
         for part in &im.parts {
+            let area: f64 = part.grains.iter().filter(|g| !g.cut).map(|g| g.area_nm2).sum();
             for g in &part.grains {
                 if rows >= XLSX_MAX_DATA_ROWS {
                     break 'outer;
                 }
                 rows += 1;
+                let weight = (!g.cut && area > 0.0 && area.is_finite()).then(|| g.area_nm2 / area);
                 sh.append_row(vec![
                     t(&im.id),
                     t(&im.file_name),
@@ -910,6 +943,8 @@ fn grain_sheet(
                     int(u64::from(g.label)),
                     n(g.area_nm2),
                     n(g.ecd_nm),
+                    weight.map_or_else(Cell::empty, |w| nf(w, NumFmt::Percent(3))),
+                    opt_f(weight, g.ecd_nm),
                     yes(g.cut),
                     yes(im.exclusion.is_some()),
                 ]);
@@ -1321,7 +1356,7 @@ fn appendix_sheet(p: &Prepared<'_>, sh: &mut Sheet, truncated: &[String]) {
     for (k, v) in [
         (
             "결과 요약",
-            "조건·부위마다 한 줄: 장수, 평균 절편 길이와 95% 신뢰구간, ASTM 번호, 평균 ECD, (분석 2) BIF·GPD·void 수·IVL",
+            "조건·부위별 장수, 평균 절편 길이와 95% 신뢰구간, ASTM 번호, 개수 평균과 면적 가중 ECD, (분석 2) BIF·GPD·void 수·IVL",
         ),
         (
             "조건 요약",
@@ -1333,12 +1368,12 @@ fn appendix_sheet(p: &Prepared<'_>, sh: &mut Sheet, truncated: &[String]) {
         ),
         (
             "이미지별",
-            "이미지·부위마다 한 줄: 평균 절편, ASTM 번호, 평균 ECD, grain 수, BIF·GPD·void 수·IVL, 장비 정보와 처리 기록",
+            "이미지·부위별 평균 절편, ASTM 번호, 개수 평균과 면적 가중 ECD, grain 수, BIF·GPD·void 수·IVL, 관찰각과 세로 보정 배율, 장비 정보와 처리 기록",
         ),
         ("절편 길이", "이미지·부위·방향·시험선마다 절편 길이(nm)"),
         (
             "grain별 ECD",
-            "이미지·부위·grain 번호마다 넓이, ECD, 잘림 여부",
+            "이미지·부위·grain 번호별 넓이, ECD, 잘림 여부, 면적 비중과 가중 기여분. 잘리지 않은 grain의 가중 기여분을 이미지·부위별로 더하면 면적 가중 ECD입니다.",
         ),
         (
             "void 목록",

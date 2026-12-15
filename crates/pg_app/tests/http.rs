@@ -173,6 +173,34 @@ fn security_checks_reject_bad_requests() {
 }
 
 #[test]
+fn fib_angle_endpoint_validates_scope_and_revision() {
+    let srv = TestServer::start();
+    let f = synthetic_tiff(&SynthTiffSpec {
+        seed: 75, case2: true, bonded: false, width: 384, total_height: 300,
+        ..SynthTiffSpec::default()
+    }).unwrap();
+    ok(&srv.upload(&f.bytes, "fib.tif", "fib.tif"));
+    let before = ok(&srv.get("/api/view"));
+    let angle = "/api/fib-angle";
+    for invalid in ["{}", r#"{"angle_deg":0}"#, r#"{"angle_deg":91}"#,
+                    r#"{"angle_deg":"52"}"#, r#"{"angle_deg":false}"#] {
+        assert_eq!(srv.post(angle, invalid).status, 400, "{invalid}");
+    }
+    let id = s(&images(&before)[0], "ref").to_owned();
+    let body = Obj::new().put("input_key", s(&before, "input_key"))
+        .put("ref", id.as_str()).put("angle_deg", 30.0).build();
+    let saved = ok(&srv.post_json(angle, &body));
+    assert_eq!(saved.get("changed").and_then(Value::as_u64), Some(1));
+    let updated = images(saved.get("view").unwrap());
+    let correction = updated[0].get("correction").unwrap();
+    assert_eq!(correction.get("individual").and_then(Value::as_bool), Some(true));
+    assert!((correction.get("factor").and_then(Value::as_f64).unwrap() - 2.0).abs() < 1e-12);
+    assert_eq!(error_code(&srv.post_json(angle, &body)), "input_changed");
+    ok(&srv.post("/api/stage", r#"{"to":"roi"}"#));
+    assert_eq!(error_code(&srv.post(angle, r#"{"angle_deg":null}"#)), "wrong_stage");
+}
+
+#[test]
 fn whole_flow_over_http() {
     let srv = TestServer::start();
     let mut seen: BTreeMap<String, Value> = BTreeMap::new();

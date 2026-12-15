@@ -16,14 +16,23 @@ use pg_tiff::fei::{
 use crate::load::InputMeta;
 use crate::meta::{ini_block_order, pick_by_section, source_of};
 
-/// CASE 2의 관찰 각도(°). 높이가 sin 52°배로 찍힌다.
+/// CASE 2 기본 단면 관찰각(°). 스테이지 기울기와 구분한다.
 pub const CASE2_VIEW_DEG: f64 = 52.0;
+
+/// 단면과 빔 사이 관찰각으로부터 목표 세로 배율을 구한다. 정면은 90°다.
+pub fn fib_vertical_factor(degrees: f64) -> Option<f64> {
+    if !(degrees > 0.0 && degrees <= 90.0) {
+        return None;
+    }
+    let factor = 1.0 / degrees.to_radians().sin();
+    (factor * PIXEL_NM_RANGE.1).is_finite().then_some(factor)
+}
 /// 화소 크기로 받아들이는 범위(nm/px). 밖이면 단위가 잘못됐을 가능성이 크다.
 pub const PIXEL_NM_RANGE: (f64, f64) = (0.001, 1.0e6);
 /// 장비 기울기 보정 각도의 |cos|가 이보다 작으면(약 87° 이상) 배율을 믿을 수 없어 쓰지 않는다.
 const MIN_ABS_COS: f64 = 0.05;
 
-/// CASE 2의 최종 세로 배율 1/sin 52°(약 1.269).
+/// CASE 2의 기본 목표 세로 배율 1/sin 52°(약 1.269).
 pub fn case2_vertical_factor() -> f64 {
     1.0 / CASE2_VIEW_DEG.to_radians().sin()
 }
@@ -33,7 +42,7 @@ pub fn case2_vertical_factor() -> f64 {
 pub enum Case {
     /// CASE 1(정면 90° 관찰): 이온빔, 스테이지 기울기 52°. 길이를 그대로 쓴다.
     Case1,
-    /// CASE 2(52° 비스듬히 관찰): 이온빔, 스테이지 기울기 0°. 세로만 1/sin 52°배 한다.
+    /// CASE 2(FIB 단면). 이온빔, 스테이지 기울기 0°. 세로만 관찰각에 맞춘다.
     Case2,
 }
 
@@ -50,7 +59,7 @@ impl Case {
     pub fn label(self) -> &'static str {
         match self {
             Case::Case1 => "CASE 1(정면 90° 관찰)",
-            Case::Case2 => "CASE 2(52° 비스듬히 관찰)",
+            Case::Case2 => "CASE 2(FIB 단면)",
         }
     }
 
@@ -63,7 +72,7 @@ impl Case {
         }
     }
 
-    /// 목표 세로 배율: CASE 1은 1, CASE 2는 1/sin 52°.
+    /// 별도 설정이 없는 기본 목표 세로 배율. 실제 배율은 VerticalCorrection에 기록한다.
     pub fn target_vertical_factor(self) -> f64 {
         match self {
             Case::Case1 => 1.0,
@@ -167,6 +176,8 @@ pub struct CdSource {
 /// 판단 규칙(설정). 화면에서 바꾸고 JSON으로 저장한다.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Rules {
+    /// CASE 2에서 사진별 지정이 없을 때 적용할 단면 관찰각(°).
+    pub fib_angle_deg: f64,
     /// CASE 판정의 스테이지 기울기 허용 오차(°). 기본 2.0(잠정). 0 이상 26 미만.
     pub tilt_tolerance_deg: f64,
     /// 스캔 회전이 0°·180°에서 이만큼(°) 넘게 벗어나면 경고한다. 기본 2.0. 0 이상 45 이하.
@@ -183,6 +194,7 @@ pub struct Rules {
 impl Default for Rules {
     fn default() -> Self {
         Rules {
+            fib_angle_deg: CASE2_VIEW_DEG,
             tilt_tolerance_deg: CASE_TILT_TOLERANCE_DEG,
             scan_rotation_tolerance_deg: 2.0,
             pixel_size_ratio: 0.05,
@@ -212,6 +224,12 @@ impl Rules {
         let p = self.pixel_size_ratio;
         let a = self.pixel_aspect_tolerance;
         let rules = Rules {
+            fib_angle_deg: pick(
+                "FIB 관찰각(°)",
+                self.fib_angle_deg,
+                fib_vertical_factor(self.fib_angle_deg).is_some(),
+                default.fib_angle_deg,
+            ),
             tilt_tolerance_deg: pick(
                 "기울기 허용 오차(°)",
                 t,
@@ -253,6 +271,8 @@ impl Rules {
 /// 사용자가 이 이미지에 정한 값. 정하지 않은 항목은 `None`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Overrides {
+    /// 이 사진의 CASE 2 단면 관찰각(°). 지정하지 않으면 공통 각도를 사용한다.
+    pub fib_angle_deg: Option<f64>,
     /// 사용자가 정한 CASE. 장비 정보로 제외가 확인된 이미지에는 쓰지 않는다.
     pub case: Option<Case>,
     /// "장비가 높이를 보정했는가"의 답. 장비 정보에 읽을 수 있는 보정 기록이 없을 때만 쓴다.
@@ -403,7 +423,9 @@ impl DeviceCorrection {
 /// 세로 보정.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VerticalCorrection {
-    /// 최종 세로 배율(원래 찍힌 화소 기준): CASE 1은 1, CASE 2는 1/sin 52°. CASE 미정이면 1.
+    /// 세로 배율 계산에 쓴 단면 관찰각(°). 스테이지나 장비 보정 각도와 다르다.
+    pub view_angle_deg: Option<f64>,
+    /// 최종 세로 배율(원래 찍힌 화소 기준). CASE 1은 1, CASE 2는 1/sin(관찰각).
     pub target: f64,
     /// 장비가 저장할 때 이미 넣은 배율(없으면 1).
     pub device_factor: f64,
@@ -554,7 +576,7 @@ impl NeededInput {
     pub fn question(self) -> &'static str {
         match self {
             NeededInput::Case => {
-                "이 이미지의 CASE를 골라 주세요. CASE 1은 스테이지 52°에서 정면으로, CASE 2는 스테이지 0°에서 52° 비스듬히 찍은 이온빔 이미지입니다."
+                "이 이미지의 CASE를 골라 주세요. CASE 1은 스테이지 52°에서 정면으로, CASE 2는 스테이지 0°에서 단면을 찍은 이온빔 이미지입니다."
             }
             NeededInput::DeviceCorrection => {
                 "장비가 저장할 때 높이(기울기)를 보정했습니까? 모르면 '모름'을 고르세요. 보정되지 않은 것으로 계산하고 보고서에 '장비 보정 여부 미확인'으로 적습니다."
@@ -604,7 +626,7 @@ impl Decision {
         self.case.status == CaseStatus::Excluded
     }
 
-    /// 화면의 상태 칸에 보일 한 줄. 예: "CASE 2(52° 비스듬히 관찰) · 자동 판별 · 3.37×4.277 nm/px".
+    /// 화면의 상태 칸에 보일 한 줄. CASE·관찰각·판별 방식·보정된 화소 크기를 보인다.
     pub fn status_line(&self) -> String {
         match self.case.status {
             CaseStatus::Excluded => return self.case.summary.clone(),
@@ -617,6 +639,9 @@ impl Decision {
         let mut parts: Vec<String> = Vec::new();
         if let Some(case) = self.case.case {
             parts.push(case.label().to_string());
+            if case == Case::Case2 && let Some(angle) = self.vertical.view_angle_deg {
+                parts.push(format!("관찰각 {angle}°"));
+            }
         }
         parts.push(self.case.status.label().to_string());
         match (self.scale.px_w_nm, self.scale.px_h_nm) {
@@ -684,7 +709,7 @@ fn decide_case(
                 deg_text(tilt_deg)
             ),
             CaseGuess::Case2 => format!(
-                "이온빔이고 스테이지 기울기 {}가 {CASE2_STAGE_TILT_DEG}° ± {tolerance}° 안이므로 CASE 2(52° 비스듬히 관찰)로 판별합니다(잠정).",
+                "이온빔이고 스테이지 기울기 {}가 {CASE2_STAGE_TILT_DEG}° ± {tolerance}° 안이므로 CASE 2(FIB 단면)로 판별합니다(잠정).",
                 deg_text(tilt_deg)
             ),
             CaseGuess::OtherTilt => format!(
@@ -903,11 +928,13 @@ fn decide_vertical(
     meta: &InputMeta,
     case: &CaseDecision,
     overrides: &Overrides,
+    rules: &Rules,
     needs: &mut Vec<NeededInput>,
     warnings: &mut Vec<String>,
 ) -> VerticalCorrection {
     let Some(which) = case.case else {
         return VerticalCorrection {
+            view_angle_deg: None,
             target: 1.0,
             device_factor: 1.0,
             factor: 1.0,
@@ -919,12 +946,24 @@ fn decide_vertical(
             basis: "CASE가 정해지지 않아 세로 보정을 정하지 않았습니다.".to_string(),
         };
     };
-    let target = which.target_vertical_factor();
+    let angle = match which {
+        Case::Case1 => 90.0,
+        Case::Case2 => match overrides.fib_angle_deg {
+            Some(value) if fib_vertical_factor(value).is_some() => value,
+            Some(_) => {
+                warnings.push("사진별 FIB 관찰각이 유효하지 않아 공통 각도를 사용했습니다.".into());
+                rules.fib_angle_deg
+            }
+            None => rules.fib_angle_deg,
+        },
+    };
+    let target = 1.0 / angle.to_radians().sin();
     let record = device_record(meta, warnings);
     let target_text = match which {
         Case::Case1 => "CASE 1이라 최종 세로 배율은 1입니다".to_string(),
         Case::Case2 => format!(
-            "CASE 2라 최종 세로 배율은 1/sin 52° = {}입니다",
+            "CASE 2의 {} 관찰각 {angle}°를 적용해 목표 세로 배율은 1/sin({angle}°) = {}입니다",
+            if overrides.fib_angle_deg == Some(angle) { "사진별" } else { "공통" },
             format_sig(target, 6)
         ),
     };
@@ -945,7 +984,7 @@ fn decide_vertical(
         _ => {
             // 읽을 수 있는 기록이 없다: 사용자 답을 쓰고, 없으면 보정되지 않은 것으로 본다.
             let unreadable = record.state == DeviceCorrection::Unreadable;
-            if unreadable {
+            if unreadable && overrides.device_corrected.is_none() {
                 warnings.push(format!(
                     "{} 보정되지 않은 것으로 계산했습니다.",
                     record.note
@@ -1013,6 +1052,7 @@ fn decide_vertical(
         format_sig(factor, 6)
     );
     VerticalCorrection {
+        view_angle_deg: Some(angle),
         target,
         device_factor,
         factor,
@@ -1349,7 +1389,7 @@ pub fn read_cd(blocks: &[MetaBlock], main_page: usize, rules: &[CdSource]) -> Cd
 /// - CASE: 이온빔 + 스테이지 기울기 52° ± 허용 오차 → CASE 1, 0° ± 허용 오차 → CASE 2, 전자빔이거나 기울기가
 ///   둘 다 아니면 제외, 판별에 필요한 값이 없으면 "CASE 입력 필요". 사용자가 정한 CASE는 [`CaseStatus::Manual`]로
 ///   구분하고, 제외가 확인된 이미지에는 쓰지 않는다.
-/// - 세로 보정: 최종 세로 배율이 CASE 1은 1, CASE 2는 1/sin 52°가 되게 남은 배율을 정한다. 장비가 이미 넣은
+/// - 세로 보정: 최종 세로 배율이 CASE 1은 1, CASE 2는 1/sin(관찰각)이 되게 남은 배율을 정한다. 장비가 이미 넣은
 ///   보정(TiltCorrectionIsOn 켜짐 + TiltCorrectionAngle)은 1/cos(각도)배로 보는 잠정 규칙이다.
 /// - 축척: 수동 입력 → 장비 정보 순서. 최종 `px_h_nm`에는 세로 보정이 한 번 들어가 있다.
 /// - CD: [`Rules::cd_sources`]의 규칙으로 읽는다.
@@ -1360,7 +1400,7 @@ pub fn decide(meta: &InputMeta, overrides: &Overrides, rules: &Rules) -> Decisio
     if case.status == CaseStatus::NeedsInput {
         needs.push(NeededInput::Case);
     }
-    let vertical = decide_vertical(meta, &case, overrides, &mut needs, &mut warnings);
+    let vertical = decide_vertical(meta, &case, overrides, &rules, &mut needs, &mut warnings);
     let scale = decide_scale(meta, &case, &vertical, overrides, &rules, &mut needs);
     warnings.extend(scale.notes.iter().cloned());
     let scan_rotation = decide_rotation(meta, &rules, &mut warnings);
@@ -1453,6 +1493,7 @@ mod tests {
     #[test]
     fn rules_are_sanitized() {
         let rules = Rules {
+            fib_angle_deg: CASE2_VIEW_DEG,
             tilt_tolerance_deg: 30.0,
             scan_rotation_tolerance_deg: f64::INFINITY,
             pixel_size_ratio: 0.0,
